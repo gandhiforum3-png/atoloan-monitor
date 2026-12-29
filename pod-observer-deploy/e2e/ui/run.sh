@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dashboard tests in a real browser, against Pod Observer running on a FAKE cluster
 # (bin/kubectl). No Kubernetes needed. Checks routing, the fix / approve flows,
-# modals, keyboard + focus handling, and axe-core accessibility in light and dark.
+# modals, keyboard + focus handling, and axe-core accessibility in light, dark and at 320 px.
 #
 #   cd e2e/ui && npm ci && npx playwright install chromium && ./run.sh
 #   (or CHROME_PATH=/path/to/chrome ./run.sh to use an installed Chrome)
@@ -23,7 +23,7 @@ curl -sf "http://127.0.0.1:$PORT/health" >/dev/null || { echo "server didn't sta
 
 export BASE_URL="http://localhost:$PORT"
 fail=0
-for suite in dashboard barepod askclaude wrongpod settings; do
+for suite in dashboard phone barepod askclaude wrongpod settings; do
   echo "== $suite"
   node "$suite.mjs" > "$LOG.$suite" 2>&1 || fail=1
   grep -v '^PASS' "$LOG.$suite" || true          # failures, axe details and the summary line

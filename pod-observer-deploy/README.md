@@ -665,7 +665,7 @@ a workload that an engineer is changing.
 - **Unit / logic checks** (no cluster): `npm test` runs all of them.
 - **Dashboard in a real browser** (no cluster. A fake `kubectl` serves a small
   canned cluster): routing, the fix / approve / pause flows, modals, keyboard and
-  focus handling, and axe-core accessibility in light and dark.
+  focus handling, and axe-core accessibility in light, dark and at phone width.
   `cd e2e/ui && npm ci && npx playwright install chromium && ./run.sh`
 - **End-to-end on a real cluster:** installs Pod Observer in enforce mode,
   breaks real workloads, and checks that L1 fixes them. The scenarios:

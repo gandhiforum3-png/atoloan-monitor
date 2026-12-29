@@ -955,7 +955,7 @@
       <span class="mark"><svg class="ico"><use href="#i-activity"/></svg></span>
       <div class="name">Pod Observer<small>Kubernetes reliability</small></div>
     </div>
-      <button type="button" class="search-btn" id="openCmdk"><svg class="ico sm"><use href="#i-search"/></svg><span>Search</span><kbd>⌘K</kbd></button>
+      <button type="button" class="search-btn" id="openCmdk" aria-label="Search" aria-keyshortcuts="Meta+K Control+K"><svg class="ico sm"><use href="#i-search"/></svg><span>Search</span><kbd>⌘K</kbd></button>
     <div class="cluster-card">
       <div class="v" id="clusterInfo"><span class="c-dot"></span>Connecting…</div>
     </div>
@@ -1375,7 +1375,25 @@
     if (el._html === html) return;
     el._html = html;
     el.innerHTML = html;
+    scrollStops();
   }
+  // A table wider than its panel must scroll with the keyboard too. One with buttons in it already does.
+  let scrollFrame = 0;
+  function scrollStops() {
+    scrollFrame ||= requestAnimationFrame(() => {
+      scrollFrame = 0;
+      for (const el of document.querySelectorAll('.ctable-wrap')) {
+        const on = el.scrollWidth > el.clientWidth && !el.querySelector('a[href], button, input, select, [tabindex="0"]');
+        if (on === el.hasAttribute('tabindex')) continue;
+        if (on) {
+          el.tabIndex = 0;
+          el.setAttribute('role', 'region');
+          el.setAttribute('aria-label', `${el.closest('.panel, .d-section, .modal')?.querySelector('h2, h3, h4')?.textContent.trim() || 'Details'} table`);
+        } else for (const a of ['tabindex', 'role', 'aria-label']) el.removeAttribute(a);
+      }
+    });
+  }
+  window.addEventListener('resize', scrollStops);
   const badge = (cls, label) => `<span class="badge ${esc(cls)}">${esc(label)}</span>`;
   const fmtTime = (epochSeconds) => new Date(epochSeconds * 1000).toLocaleString();
   const when = (epochSeconds) => `<span class="incident-time" title="${esc(fmtTime(epochSeconds))}">${esc(ago(new Date(epochSeconds * 1000).toISOString()))}</span>`;
@@ -1545,6 +1563,7 @@
     const item = $(id).parentElement, label = item.querySelector('span').textContent;
     if (n) item.setAttribute('aria-label', `${label}, ${what}`); else item.removeAttribute('aria-label');
   }
+  const needLook = (bad, warn) => (bad ? `${bad} broken` : `${warn} to check`);
   const STAT_ICO = [[/node|kubelet|ec2/i, 'server'], [/memory|volume/i, 'mem'], [/cpu|load|response/i, 'activity'], [/warning|stuck|pressure|broken|failed|down|not |without/i, 'alert'], [/restart/i, 'undo'],
     [/workload|deployment|replica|statefulset|daemonset/i, 'layers'], [/pod|container|object/i, 'box'], [/backup|s3|storage/i, 'archive'], [/tag|digest|build/i, 'tag'], [/namespace/i, 'folder'], [/wait|last|stalest|expiry/i, 'clock'],
     [/certificate|issuer|healthy|fixed|fixes|up$/i, 'check'], [/ingress|uptime/i, 'link'], [/run|job|automatic/i, 'terminal'], [/secret|rds/i, 'archive']];
@@ -2620,8 +2639,7 @@
     const q = $('imagesFilter').value.toLowerCase().trim();
     const items = (I.items || []).filter((w) => nsOk(w.namespace) && matches(q, [w.name, w.namespace, ...w.containers.map((c) => c.image)]));
     const mixed = (I.items || []).filter((w) => w.problems.length).length;
-    $('nbImages').textContent = mixed || '';
-    $('nbImages').classList.toggle('warn', !!mixed);
+    setBadge('nbImages', mixed, 'warn', `${mixed} running mixed builds`);
     $('imagesCount').textContent = items.length;
     const cs = items.flatMap((w) => w.containers), kind = (k) => cs.filter((c) => c.ref === k).length, mix = items.filter((w) => w.problems.length).length;
     strip('images', I.error ? [] : [statCell('Workloads', items.length, `${cs.length} containers`), statCell('Pinned by digest', kind('digest'), 'always the same build'), statCell('Version tags', kind('version'), 'release or commit'),
@@ -2681,8 +2699,7 @@
     const nsName = (i) => `<b>${esc(i.name)}</b><div class="c-sub">${esc(i.namespace)}</div>`;
     const all = [...(B.cronjobs?.items || []), ...(B.volumes?.items || []), ...((AB && AB.items) || [])];
     const bad = all.filter((i) => i.health === 'bad').length, warn = all.filter((i) => i.health === 'warn').length;
-    $('nbBackups').textContent = bad || warn || '';
-    $('nbBackups').className = `nav-badge ${bad ? 'bad' : warn ? 'warn' : ''}`;
+    setBadge('nbBackups', bad || warn, bad ? 'bad' : 'warn', needLook(bad, warn));
     if (B.error) { strip('backups', []); setHTML($('backupsBody'), `<section class="panel"><div class="error-box">Could not load backups: ${esc(B.error)}</div></section>`); return; }
     const jobs = B.cronjobs?.items || [], vols = B.volumes?.items || [], good = jobs.map((j) => j.last_success).filter(Boolean).sort()[0], bare = vols.filter((v) => !v.covered_by), never = jobs.filter((j) => !j.last_success).length;
     strip('backups', [AB ? healthCell(cloudName(S.cloud.provider), AB.items, `data-jump="sec-${cloudName(S.cloud.provider).replace(/\W+/g, '-')}"`) : '', healthCell('Backup jobs', jobs, 'data-jump="sec-Backup-jobs"'),
@@ -2722,9 +2739,7 @@
     if (!A) return;
     if (A.error) { strip('addons', []); setHTML($('addonsBody'), `<section class="panel"><div class="error-box">Could not load add-ons: ${esc(A.error)}</div></section>`); return; }
     const bad = A.summary.bad, warn = A.summary.warn;
-    $('nbAddons').textContent = bad || warn || '';
-    $('nbAddons').classList.toggle('bad', !!bad);
-    $('nbAddons').classList.toggle('warn', !bad && !!warn);
+    setBadge('nbAddons', bad || warn, bad ? 'bad' : 'warn', needLook(bad, warn));
     const hb = (h) => badge({ ok: 'ok-fill', warn: 'P2', bad: 'bad-fill' }[h], { ok: 'Healthy', warn: 'Warning', bad: 'Broken' }[h]);
     const probs = (i) => (i.problems || []).map((p) => `<div class="c-why">${esc(p)}</div>`).join('');
     const nm = (i) => `<b>${esc(i.name)}</b>${i.namespace ? `<div class="c-sub">${esc(i.namespace)}</div>` : ''}`;
@@ -2925,6 +2940,7 @@
     document.querySelectorAll('#dTabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.dtab === name));
     document.querySelectorAll('[data-dview]').forEach((v) => { v.hidden = v.dataset.dview !== name; });
     D.tab = name;
+    scrollStops();
     if (name === 'logs' && !D.logsLoaded) fetchLogs();
   }
   document.querySelectorAll('#dTabs .tab').forEach((t) => t.addEventListener('click', () => setDTab(t.dataset.dtab)));
@@ -3501,6 +3517,7 @@
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${name}`; });
     if (changed || !S.entered) { const v = $(`view-${name}`); S.entered = true; v.classList.add('enter'); setTimeout(() => v.classList.remove('enter'), 1400); }
     $('viewTitle').textContent = TAB_META[name].title;
+    scrollStops();                  // a hidden view has no width to measure
     $('viewSub').textContent = $('viewSub').title = TAB_META[name].sub;
     store.set('podObserverTab', name);
     if (push && (changed || location.hash !== routeHash(name))) history.pushState(null, '', routeHash(name));
@@ -3614,9 +3631,7 @@
     const eps = u.endpoints || [];
     S.uptime = u;
     const bad = eps.filter((e) => e.level === 'bad').length, warn = eps.filter((e) => e.level === 'warn').length;
-    $('nbUptime').textContent = bad || warn || '';
-    $('nbUptime').classList.toggle('warn', !bad && !!warn);
-    $('nbUptime').classList.toggle('bad', !!bad);
+    setBadge('nbUptime', bad || warn, bad ? 'bad' : 'warn', bad ? `${bad} down` : `${warn} to check`);
     $('uptimeCount').textContent = eps.length;
     $('uptimeSub').textContent = `checked every ${Math.round(u.interval_s)}s from the hub, outside every cluster, alerts ${u.notifications ? 'on' : 'off (set HUB_NOTIFY_WEBHOOK_URL)'}`;
     const lvl = { ok: 'ok-fill', warn: 'P2', bad: 'bad-fill' };
@@ -3657,9 +3672,7 @@
     const own = Object.entries(A.sections || {}).filter(([k]) => k !== 'backups').flatMap(([, x]) => x.items);
     const sm = { bad: own.filter((i) => i.health === 'bad').length, warn: own.filter((i) => i.health === 'warn').length };
     paintBackups();
-    $('nbCloud').textContent = sm.bad || sm.warn || '';
-    $('nbCloud').classList.toggle('bad', !!sm.bad);
-    $('nbCloud').classList.toggle('warn', !sm.bad && !!sm.warn);
+    setBadge('nbCloud', sm.bad || sm.warn, sm.bad ? 'bad' : 'warn', needLook(sm.bad, sm.warn));
     if (A.pending) { setHTML($('cloudBody'), `<section class="panel"><div class="loading">First ${esc(cloudName(A.provider))} check running…</div></section>`); return; }
     if (A.error) { strip('cloud', []); setHTML($('cloudBody'), `<section class="panel"><div class="error-box">${esc(cloudName(A.provider))}: ${esc(A.error)}</div></section>`); return; }
     const hb = (h) => badge({ ok: 'ok-fill', warn: 'P2', bad: 'bad-fill' }[h], { ok: 'Healthy', warn: 'Warning', bad: 'Broken' }[h]);
