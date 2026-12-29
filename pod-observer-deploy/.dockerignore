@@ -1,0 +1,8 @@
+# Only what the image needs. Keeps kubeconfigs, values files, a local virtualenv and
+# the tests out of the build context and the image.
+*
+!scripts/
+scripts/.venv/
+scripts/test_*.py
+**/__pycache__/
+**/.env*
