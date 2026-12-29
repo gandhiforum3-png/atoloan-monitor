@@ -322,7 +322,9 @@ Drawer links (`/#pod=<namespace>/<pod>`) can be pasted into an incident
 channel.
 
 Set `dashboard.enableActions=false` for a read-only dashboard; the `/fix/*`
-endpoints and pausing or resuming auto-fix then return 403.
+endpoints and pausing or resuming auto-fix then return 403, and *Run L1 runbook*
+only diagnoses. Tickets can still be acknowledged and annotated. The watcher follows
+its own setting (`watcher.remediationMode`).
 
 ## Access
 
@@ -405,8 +407,11 @@ email addresses and card numbers.
 Set `anthropic.sendLogs=false` to withhold log content entirely. Log fields
 are replaced with a marker, and log lines quoted elsewhere (e.g. in a summary)
 are removed. Redaction is pattern-based and catches common formats, not every
-possible secret, so turn logs off where they may carry sensitive data. Nothing
-is redacted in the dashboard itself; that stays internal.
+possible secret, so turn logs off where they may carry sensitive data.
+
+The same masking applies to what Pod Observer saves (incident summaries and tickets
+quote log lines) and to its own log. The dashboard's live views (logs, `describe`)
+show the cluster as it is.
 
 The model is `anthropic.model` (default `claude-sonnet-5`). `anthropic.maxCallsPerHour`
 (default 300, `0` = no cap) is a hard ceiling: past it, L1 escalates with built-in

@@ -770,7 +770,8 @@ async def l1_diagnose(req: L1DiagnoseRequest) -> dict:
 
     The owning workload and the remediation scope are worked out here exactly as
     the watcher does. Never taken from the caller. So this can't fix anything
-    the watcher wouldn't (excluded namespaces, opt-out labels, a pause).
+    the watcher wouldn't (excluded namespaces, opt-out labels, a pause). On a
+    read-only dashboard (dashboard.enableActions=false) it only diagnoses.
     """
     workload = await obs.resolve_owning_workload(req.pod, req.namespace) if watcher.ENABLE_REMEDIATION else None
     # No key is fine: the runbook is deterministic; Claude only drafts L2
@@ -778,6 +779,8 @@ async def l1_diagnose(req: L1DiagnoseRequest) -> dict:
     async with watcher.workload_turn(req.namespace, workload[1], workload[0]) if workload else watcher.workload_turn(req.namespace, req.pod):
         # Read after the wait, like the watcher: a pause or opt-out set meanwhile must count.
         scope = watcher.namespace_scope(req.namespace)          # a bare pod in kube-system is still off-limits
+        if not ACTIONS_ENABLED:
+            scope = scope or "this dashboard is read-only, dashboard.enableActions=false"
         if workload and not scope:
             try:
                 scope = await watcher.scope_reason(req.namespace, *workload,

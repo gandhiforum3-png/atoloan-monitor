@@ -181,7 +181,14 @@ def pause_status() -> dict:
 
 
 state.register("pause", dump=lambda: dict(_pause), load=lambda d: _pause.update(d))
-state.register("history", dump=lambda: list(history), load=lambda items: history.extend(items[:HISTORY_MAX]),
+
+
+def _load_history(items: list[dict]) -> None:
+    # Versions before this one saved the log lines a summary quotes as they were.
+    history.extend({**h, "summary": redact.redact(h["summary"])} if h.get("summary") else h for h in items[:HISTORY_MAX])
+
+
+state.register("history", dump=lambda: list(history), load=_load_history,
                trim=state.trim_oldest(history))
 state.register("incidents", dump=_dump_memory, load=_load_memory)
 state.register("notified", dump=_dump_notified, load=lambda d: _notified.update({k: tuple(v) for k, v in d.items()}))
@@ -402,6 +409,7 @@ async def _record(name: str, namespace: str, kind: str, resolution: str, severit
     incident that never recovered. It replaces its own row and keeps the time it started.
     workload: what owns the pod. gone: "resolved" only because the object no longer exists.
     """
+    summary = redact.redact(summary)        # it quotes log lines, and it's saved to a ConfigMap and logged
     entry = {
         "pod":           name,
         "namespace":     namespace,

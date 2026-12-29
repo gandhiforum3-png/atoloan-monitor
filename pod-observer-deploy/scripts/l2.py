@@ -17,6 +17,7 @@ import os
 import time
 from typing import Optional
 
+import redact
 import state
 
 STATUSES = ("open", "acknowledged", "resolved")
@@ -47,6 +48,8 @@ def _id(namespace: str, kind: str, workload: str, failure_class: str) -> str:
 def _load(saved: dict) -> None:
     for t in saved.values():        # ids saved by older versions had no kind
         t["id"] = _id(t["namespace"], t["kind"], t["workload"], t["failure_class"])
+        t["summary"] = _cut(t.get("summary") or "")         # older versions saved these unredacted
+        t["l1_tried"] = [_cut(a) for a in t.get("l1_tried") or []]
         tickets[t["id"]] = t
 
 
@@ -58,6 +61,7 @@ def _closed() -> list[dict]:
 
 
 def _cut(text: str) -> str:
+    text = redact.redact(text)      # it quotes log lines, and it's saved to a ConfigMap. Before cutting: half a secret isn't recognised
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
 
 
@@ -117,7 +121,7 @@ def record(result, workload: Optional[tuple[str, str]]) -> Optional[dict]:
     fields = {
         "pod": result.pod, "severity": result.severity.value, "summary": _cut(result.summary),
         "resolution": resolution,
-        "l2_actions": packet.recommended_l2_actions if packet else [],
+        "l2_actions": [_cut(a) for a in packet.recommended_l2_actions] if packet else [],
         "l1_tried": [_cut(f"{r.action}: {'ok' if r.success else 'failed'}. {r.message}") for r in result.remediations],
     }
     if t is None:

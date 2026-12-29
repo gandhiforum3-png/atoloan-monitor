@@ -31,6 +31,8 @@ _SECRET_WORDS = (r"password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-
                  r"|client[_-]?secret|credentials?|auth")
 
 # (pattern, replacement). Applied in order; specific formats before the generic key=value rule.
+# Repeats that start anywhere are bounded: unbounded, one 20 KB line without spaces (base64,
+# minified JS) took 15 seconds, and the watcher stood still meanwhile.
 _RULES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED_JWT]"),
@@ -39,15 +41,15 @@ _RULES: list[tuple[re.Pattern, str]] = [
                 r"|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
                 r"|(?:AKIA|ASIA)[0-9A-Z]{16})\b"), "[REDACTED_KEY]"),
     # scheme://user:password@host  -> keep user and host, drop the password (redis://:password@host has no user)
-    (re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*):[^/\s@]+@"), r"\1:[REDACTED]@"),
+    (re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^/\s:@]*):[^/\s@]+@"), r"\1:[REDACTED]@"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [REDACTED]"),
     # password=…, "api_key": "…", X-Auth-Token: …  -> keep the key name, mask the value
     (re.compile(r"""(?ix)
-        (["']?[\w.-]*(?:""" + _SECRET_WORDS + r""")[\w.-]*\\*["']?\s*[:=]\s*)
+        (["']?[\w.-]{0,64}(?:""" + _SECRET_WORDS + r""")[\w.-]{0,64}\\{0,8}["']?\s*[:=]\s*)
         (?!\[(?:REDACTED|EMAIL|CARD))            # already masked by a more specific rule
         # \"…\" is JSON inside a JSON log line; a quote left open is a cut-off line
         (\\+".*?(?:\\+"|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*'|[^\s,;&"'}\]]+)"""), r"\1[REDACTED]"),
-    (re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b"), "[EMAIL]"),
+    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.[A-Za-z]{2,}\b"), "[EMAIL]"),
 ]
 _CARD = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
 
