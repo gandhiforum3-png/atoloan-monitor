@@ -10,7 +10,11 @@
 image:
   repository: YOUR_REGISTRY/k8s-pod-observer   # the same image as the pod-observer chart
   tag: "1.0.0"
+  digest: ""            # sha256:... pins the exact image; the tag is then ignored
   pullPolicy: IfNotPresent
+
+# Secrets for a private registry, in the namespace this runs in: [{ name: regcred }]
+imagePullSecrets: []
 
 # The clusters, in the same format as hub-clusters.json (see hub-clusters.example.json).
 # Reaching each cluster's Pod Observer:
@@ -64,6 +68,9 @@ notifications:
   # Slack incoming webhook (or any endpoint taking JSON) for uptime, TLS, add-on,
   # cloud and backup changes. Kept in a Secret the chart creates.
   webhookUrl: ""
+  # Or a Secret you manage. Takes precedence; restart the hub after you rotate it.
+  existingSecret: ""
+  existingSecretKey: "webhook-url"
 
 checks:
   intervalSeconds: 60      # uptime / TLS / add-ons

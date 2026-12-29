@@ -23,6 +23,10 @@ spec:
         checksum/secrets: {{ print (include (print $.Template.BasePath "/secret.yaml") .) (include (print $.Template.BasePath "/notify-secret.yaml") .) | sha256sum }}
     spec:
       serviceAccountName: pod-observer
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       automountServiceAccountToken: true
       # On shutdown it finishes the incidents in progress (up to 20 s less than this)
       # rather than cut a rollback off before it's verified.
@@ -41,7 +45,7 @@ spec:
 
       containers:
         - name: pod-observer
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "pod-observer.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -98,7 +102,13 @@ spec:
               value: {{ .Values.watcher.remediationMode | quote }}
             - name: WATCHER_MAX_CONCURRENT
               value: {{ .Values.watcher.maxConcurrent | quote }}
-            {{- if .Values.notifications.webhookUrl }}
+            {{- if .Values.notifications.existingSecret }}
+            - name: NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.notifications.existingSecret }}
+                  key: {{ .Values.notifications.existingSecretKey | default "webhook-url" }}
+            {{- else if .Values.notifications.webhookUrl }}
             - name: NOTIFY_WEBHOOK_URL
               valueFrom:
                 secretKeyRef:

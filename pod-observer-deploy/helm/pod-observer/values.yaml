@@ -5,12 +5,18 @@
 image:
   repository: YOUR_REGISTRY/k8s-pod-observer   # build & push first, see README
   tag: "1.0.0"
+  digest: ""            # sha256:... pins the exact image; the tag is then ignored
   pullPolicy: IfNotPresent
+
+# Secrets for a private registry, in the namespace this runs in: [{ name: regcred }]
+imagePullSecrets: []
 
 namespace:
   # Namespace the tool itself runs in. Does NOT limit which namespaces it can
   # observe/remediate. Use scope.includeNamespaces below for that.
   name: pod-observer
+  # Create it if it isn't there. One that exists already (`helm install --create-namespace`,
+  # Terraform, ...) is used as it is, without the Pod Security labels this chart would add.
   create: true
 
 rbac:
@@ -138,6 +144,11 @@ notifications:
   # recovers. Unchanged incidents repeat at most every repeatMinutes.
   # Stored in a Secret; leave empty to disable.
   webhookUrl: ""
+  # Or keep the URL in a Secret you manage (it's a credential: anyone who has it can post).
+  # Takes precedence over webhookUrl. The chart can't see that Secret change: restart
+  # Pod Observer after you rotate it.
+  existingSecret: ""
+  existingSecretKey: "webhook-url"
   # Public URL of this dashboard, for "Open" links in notifications
   # (e.g. https://pod-observer.example.com).
   dashboardUrl: ""

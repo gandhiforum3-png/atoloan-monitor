@@ -25,9 +25,9 @@ Auto-remediation: {{ if not .Values.watcher.enableRemediation }}off (diagnose on
 {{- if and .Values.watcher.enableRemediation (eq .Values.watcher.remediationMode "shadow") }}
   Shadow mode: L1 records the fix it WOULD apply ("proposed") but changes nothing.
   Review the proposals, then enable fixes with:
-    helm upgrade pod-observer <chart> --reuse-values --set watcher.remediationMode=enforce
+    helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reset-then-reuse-values --set watcher.remediationMode=enforce
 {{- end }}
-Notifications: {{ if .Values.notifications.webhookUrl }}on{{ else }}off (set notifications.webhookUrl){{ end }}
+Notifications: {{ if or .Values.notifications.webhookUrl .Values.notifications.existingSecret }}on{{ else }}off (set notifications.webhookUrl or notifications.existingSecret){{ end }}
 
 Auto-fix scope: {{ if .Values.scope.includeNamespaces }}{{ join ", " .Values.scope.includeNamespaces }}{{ else }}every namespace{{ end }} (except {{ join ", " .Values.scope.excludeNamespaces }}, {{ .Values.namespace.name }})
   Pod Observer watches every namespace; set scope.includeNamespaces to limit what it fixes.

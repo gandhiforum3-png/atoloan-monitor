@@ -26,6 +26,10 @@ spec:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
     spec:
       serviceAccountName: pod-observer-hub
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
@@ -33,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: hub
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "hub.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["uvicorn", "hub:app", "--host", "0.0.0.0", "--port", "8070", "--workers", "1"]
           ports:
@@ -59,7 +63,13 @@ spec:
             - name: GOOGLE_APPLICATION_CREDENTIALS
               value: /cloud-credentials/gcp/key.json
             {{- end }}
-            {{- if .Values.notifications.webhookUrl }}
+            {{- if .Values.notifications.existingSecret }}
+            - name: HUB_NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.notifications.existingSecret }}
+                  key: {{ .Values.notifications.existingSecretKey | default "webhook-url" }}
+            {{- else if .Values.notifications.webhookUrl }}
             - name: HUB_NOTIFY_WEBHOOK_URL
               valueFrom:
                 secretKeyRef:

@@ -170,14 +170,23 @@ then:
 
 ```bash
 helm install pod-observer ./helm/pod-observer \
+  -n pod-observer --create-namespace \
   --set image.repository=ghcr.io/YOUR_GH_USERNAME/k8s-pod-observer \
   --set image.tag=1.0.0 \
   --set anthropic.apiKey=$ANTHROPIC_API_KEY
 ```
 
-That's the entire install. Creates the namespace, RBAC, Secret, Deployment,
-and Service. Helm prints next steps (port-forward command, readiness
+That's the entire install: RBAC, Secret, Deployment and Service, in the
+`pod-observer` namespace. It starts in shadow mode, so it diagnoses and proposes
+but changes nothing. Helm prints next steps (port-forward command, readiness
 check) after install.
+
+**A Claude key is optional.** Watching, diagnosis and automatic fixes are plain
+rules and don't use it; it adds "Ask Claude" and Claude's notes on escalations.
+Without one, replace the last line with `--set anthropic.allowMissingKey=true`.
+
+To give that namespace the "restricted" Pod Security profile, which Pod Observer
+meets: `kubectl label ns pod-observer pod-security.kubernetes.io/enforce=restricted`.
 
 ## Common overrides
 
@@ -185,7 +194,11 @@ check) after install.
 |---|---|---|
 | Only auto-fix some namespaces (all are still watched) | `--set 'scope.includeNamespaces={team-a,team-b}'` | every namespace |
 | Use a Secret you manage separately (External Secrets, Sealed Secrets, etc.) | `--set anthropic.existingSecret=my-secret --set anthropic.existingSecretKey=my-key` | chart creates its own |
-| Pin resource limits for a small cluster | `--set resources.limits.memory=128Mi` | 256Mi |
+| Use less memory on a small cluster | `--set kubectlMaxConcurrent=2 --set resources.requests.memory=128Mi --set resources.limits.memory=256Mi` | 6 at once, 192Mi, 512Mi |
+| Pull from a private registry | `--set 'imagePullSecrets[0].name=regcred'` (a Secret in the `pod-observer` namespace) | none |
+| Pin the exact image | `--set image.digest=sha256:...` | by tag |
+| Keep the webhook URL in a Secret you manage | `--set notifications.existingSecret=my-secret --set notifications.existingSecretKey=my-key` | `notifications.webhookUrl` |
+| Install without a Claude API key | `--set anthropic.allowMissingKey=true` | a key is required |
 
 Full list of overridable values: `helm/pod-observer/values.yaml`.
 
@@ -195,7 +208,12 @@ Full list of overridable values: `helm/pod-observer/values.yaml`.
 helm uninstall pod-observer -n pod-observer
 ```
 
-(Namespace itself isn't deleted automatically. `kubectl delete ns pod-observer` if you want it fully gone.)
+This leaves the namespace and the saved history (ConfigMap `pod-observer-state`) when
+the namespace was made by `--create-namespace`: `kubectl delete ns pod-observer`
+removes both. A namespace the chart created itself is deleted with the release.
+
+"release: not found"? It was installed without `-n`, so Helm keeps the release in
+another namespace. `helm list -A` shows which one: use it here and for upgrades.
 
 ## Upgrading to a new image version
 
@@ -204,9 +222,16 @@ docker buildx build --platform linux/amd64,linux/arm64 \
   -t ghcr.io/YOUR_GH_USERNAME/k8s-pod-observer:1.1.0 --push .
 
 helm upgrade pod-observer ./helm/pod-observer \
-  --reuse-values \
+  -n pod-observer --reset-then-reuse-values \
   --set image.tag=1.1.0
 ```
+
+`--reset-then-reuse-values` (Helm 3.14+) keeps your settings and takes the new chart's
+defaults for the rest. `--reuse-values` would keep the old chart's defaults.
+
+**Argo CD or `helm template`, with `pod-observer` as the release namespace:** the chart no
+longer renders the Namespace object there (Helm couldn't install it). Use `CreateNamespace=true`,
+and keep Argo CD from pruning the old one: deleting it also deletes the saved history.
 
 **Upgrading from chart 1.0.0 with Helm 4:** add `--server-side=false` to that
 one upgrade. 1.0.0 let Kubernetes default the Deployment to RollingUpdate;
