@@ -274,6 +274,7 @@ async def watch_history(limit: int = 50) -> dict:
     Recent diagnoses the watcher triggered on its own (newest first), without
     waiting for a manual /l1/diagnose call. An incident that stays broken keeps
     one row: re-checks update it, and detected_at stays when it started.
+    `recovery` (state, at, detail) is added once it's over; see recovery.py.
     """
     items = list(watcher.history)[:limit]
     return {"count": len(items), "items": items}

@@ -412,6 +412,12 @@ The cluster-wide views the dashboard polls (pods, containers, workloads, nodes,
 events, escalations) are fetched once every 4 seconds and shared, however many
 people have the dashboard open.
 
+An incident in the history keeps the outcome it was recorded with. When its
+workload (or node, or bare pod) has since been healthy for 2 minutes without a
+break, however it got fixed, the row also says **recovered** and when. A pod that
+was only deleted or replaced isn't proof of a fix, so that reads **no longer
+exists** instead. `GET /watch/history` returns this as `recovery`.
+
 `watcher.remediationMode` fails closed: only exactly `enforce` applies fixes.
 Unset, or a typo, means shadow (and the chart's values schema rejects typos at
 install).
@@ -680,6 +686,7 @@ a workload that an engineer is changing.
   plus deduplication, notifications and maintenance windows.
 - **`l1_runbook.py`:** the deterministic Observe -> Classify -> Remediate ->
   Verify -> Resolve/Escalate decision tree.
+- **`recovery.py`:** what became of past incidents: recovered, or no longer there.
 - **`remediators.py`:** every write to the cluster, with its pre-flight
   checks, budgets and audit log.
 - **`pod_observer.py`:** read-only cluster queries.

@@ -2132,7 +2132,8 @@
 
   function renderIncidentCard(item) {
     const res = item.resolution || 'unknown';
-    const sev = res === 'resolved' ? 'ok' : res === 'escalated' || res === 'needs_human' ? 'bad' : 'warn';
+    const rec = item.recovery;        // what became of it since; the original outcome stays
+    const sev = res === 'resolved' || rec?.state === 'recovered' ? 'ok' : rec ? 'warn' : res === 'escalated' || res === 'needs_human' ? 'bad' : 'warn';
     return `
       <div class="incident">
         ${sevIcon(sev)}
@@ -2140,11 +2141,12 @@
           <div class="incident-top">
             <span class="incident-pod">${!item.kind || item.kind === 'Pod' ? podLink(item.namespace, item.pod) : esc(`${item.kind.toLowerCase()}/${item.pod}`)}</span>
             <span class="incident-ns">${esc(item.namespace)}</span>
-            ${badge(res, res.replace('_', ' '))} ${item.severity ? badge(item.severity, item.severity) : ''}
+            ${badge(res, res.replace('_', ' '))} ${!rec ? '' : rec.state === 'recovered' ? `<span class="badge ok-fill" title="${esc(fmtTime(rec.at))}">recovered ${esc(ago(new Date(rec.at * 1000).toISOString()))}</span>` : badge('gone', 'no longer exists')} ${item.severity ? badge(item.severity, item.severity) : ''}
             ${item.failure_class ? `<span class="meta"><b>${esc(item.failure_class)}</b></span>` : ''}
             <span style="margin-left:auto">${when(item.detected_at)}</span>
           </div>
           <div class="incident-summary">${esc(item.summary || '')}</div>
+          ${rec ? `<div class="incident-summary meta">${rec.state === 'recovered' ? 'Since then' : 'Not confirmed fixed'}: ${esc(rec.detail)}</div>` : ''}
         </div>
       </div>`;
   }

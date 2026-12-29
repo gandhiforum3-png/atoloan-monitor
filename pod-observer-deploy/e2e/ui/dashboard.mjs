@@ -51,6 +51,17 @@ check('route defaults to #/overview', (await p.evaluate(() => location.hash)) ==
   await p.goBack(); await p.waitForTimeout(300);
 }
 
+// --- history: what a past incident became, beside its original outcome ---
+{
+  const rows = await p.$$eval('#timeline .incident', (r) => r.map((x) => ({ text: x.innerText.replace(/\s+/g, ' '), sev: x.querySelector('.sev').classList[1] })));
+  const row = (name) => rows.find((r) => r.text.includes(name)) || { text: '' };
+  const fixed = row('web-55-qq1'), gone = row('oneoff-1'), old = row('legacy-1');
+  check('history: a recovered incident keeps "escalated" and says it recovered, with the evidence',
+    /escalated.*recovered \d+[dhms]/.test(fixed.text) && fixed.text.includes('deployment/web is healthy') && fixed.sev === 'ok');
+  check('history: a deleted pod is not called recovered', gone.text.includes('no longer exists') && !gone.text.includes('recovered') && gone.sev === 'warn');
+  check('history: rows saved by an older version still show', old.text.includes('escalated') && !old.text.includes('recovered') && old.sev === 'bad');
+}
+
 // --- cluster map: a cell per pod, grouped by node or namespace; opens the pod ---
 {
   const cells = () => p.$$eval('#clusterMap .cell', (c) => c.map((x) => `${x.dataset.openPod}:${x.classList[1]}`).sort().join(' '));

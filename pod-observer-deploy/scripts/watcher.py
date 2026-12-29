@@ -51,6 +51,7 @@ import addons
 import l2
 import metrics
 import pod_observer as obs
+import recovery
 import redact
 import remediators as rem
 import state
@@ -385,16 +386,21 @@ async def _handle_pod_event(pod, deleted: bool = False) -> None:
         _memory.pop(key, None)              # caught between two crashes, or recovered: its next failure is news, not a repeat
     if result.failure_class == FailureClass.POD_GONE.value:
         return                              # deleted while it queued: not an incident
+    # The history needs the owner to tell a fix from a deleted pod, also when L1 may not act on it.
+    owner = workload if ENABLE_REMEDIATION or result.resolution.value == "resolved" else await obs.resolve_owning_workload(name, namespace)
     await _record(name, namespace, "Pod", result.resolution.value, result.severity.value, result.failure_class,
                   result.summary, result.remediations, result.proposed_fix,
-                  incident=f"{namespace}/{workload[1] if workload else name}/{result.failure_class}", repeat=repeat)
+                  incident=f"{namespace}/{workload[1] if workload else name}/{result.failure_class}", repeat=repeat,
+                  workload=owner)
 
 
 async def _record(name: str, namespace: str, kind: str, resolution: str, severity: str, failure_class: str,
-                  summary: str, remediations: list, proposed_fix: dict | None, incident: str, repeat: bool = False) -> None:
+                  summary: str, remediations: list, proposed_fix: dict | None, incident: str, repeat: bool = False,
+                  workload: tuple[str, str] | None = None, gone: bool = False) -> None:
     """
     Add an incident to the history, log it, and notify if it's news. repeat: a re-check of an
     incident that never recovered. It replaces its own row and keeps the time it started.
+    workload: what owns the pod. gone: "resolved" only because the object no longer exists.
     """
     entry = {
         "pod":           name,
@@ -407,12 +413,18 @@ async def _record(name: str, namespace: str, kind: str, resolution: str, severit
         "summary":       summary,
         "proposed_fix":  proposed_fix,
     }
+    if kind == "Pod":
+        entry["workload"] = {"kind": workload[0], "name": workload[1]} if workload else None
     metrics.inc("pod_observer_incidents_total", resolution=resolution, failure_class=failure_class, kind=kind)
     same = ("pod", "namespace", "kind", "resolution", "failure_class")
-    old = next((h for h in history if all(h.get(k) == entry[k] for k in same)), None) if repeat else None
+    old = next((h for h in history if all(h.get(k) == entry[k] for k in same) and not h.get("recovery")), None) if repeat else None
     if old:
         entry["detected_at"] = old["detected_at"]
         history.remove(old)
+    if resolution == "resolved" and kind in ("Certificate", "ExternalSecret", "PersistentVolumeClaim", "Job"):
+        for h in history:           # the sweep can't judge these; this is their all-clear. The rest: recovery.update()
+            if recovery.unsettled(h) and (h.get("kind"), h["namespace"], h["pod"]) == (kind, namespace, name):
+                recovery.settle(h, "gone" if gone else "recovered", entry["detected_at"], summary)
     history.appendleft(entry)
     if resolution != "resolved":
         logger.warning("watcher: %s/%s -> %s [%s] %s", namespace, name, resolution, severity, summary)
@@ -565,16 +577,18 @@ async def _check_addons() -> None:
                            else ("sync_external_secret", FailureClass.EXTERNAL_SECRET, rem.sync_external_secret))
         prefix = f"tried:{kind}/"
 
-        async def report(ns: str, name: str, resolution: str, text: str, done: list) -> None:
+        async def report(ns: str, name: str, resolution: str, text: str, done: list, gone: bool = False) -> None:
             key = f"{prefix}{ns}/{name}"
             await _record(name, ns, kind, resolution, "P3" if resolution != "escalated" else "P2", fc.value,
-                          f"{kind} {name}: {text}", done, None, incident=key, repeat=_finish(key, resolution))
+                          f"{kind} {name}: {text}", done, None, incident=key,
+                          repeat=_finish(key, resolution), gone=gone)
 
         for key in [k for k in _memory if k.startswith(prefix)]:          # what became of earlier attempts
             ns, name = key.removeprefix(prefix).split("/", 1)
             mem, state = _memory[key], items.get((ns, name))
             if state is None and mem.resolution != "resolved":
-                await report(ns, name, "resolved", "healthy again." if (ns, name) in items else "it no longer exists.", [])
+                await report(ns, name, "resolved", "healthy again." if (ns, name) in items else "it no longer exists.", [],
+                             gone=(ns, name) not in items)
             elif state and mem.resolution == "waiting" and time.time() - mem.last_triggered > ADDON_SETTLE_S:
                 await report(ns, name, "escalated", f"still failing after L1 triggered a new attempt. {state['why']}", [])
         for (ns, name), state in items.items():
@@ -657,16 +671,17 @@ async def _check_volumes(workloads: list[dict]) -> None:
     usage = await obs.volume_usage(set().union(*(f[1] for f in found if f)))
     mounted = {(w["namespace"], claim): w for w, f in zip(opted, found) if f for claim in f[0]}
 
-    async def report(ns: str, claim: str, resolution: str, text: str, done: list) -> None:
+    async def report(ns: str, claim: str, resolution: str, text: str, done: list, gone: bool = False) -> None:
         key = f"volume:{ns}/{claim}"
         await _record(claim, ns, "PersistentVolumeClaim", resolution, "P2" if resolution == "escalated" else "P3",
-                      FailureClass.VOLUME_FILLING.value, f"Volume {claim} {text}", done, None, incident=key, repeat=_finish(key, resolution))
+                      FailureClass.VOLUME_FILLING.value, f"Volume {claim} {text}", done, None, incident=key,
+                      repeat=_finish(key, resolution), gone=gone)
 
     for key in [k for k in _memory if k.startswith("volume:")]:
         ns, claim = key.removeprefix("volume:").split("/", 1)
         gone = (ns, claim) not in mounted and None not in found         # None: something couldn't be read, so it may still be there
         if _memory[key].resolution != "resolved" and (gone or usage.get((ns, claim), 100) < VOLUME_FULL_PCT):
-            await report(ns, claim, "resolved", "is no longer in use." if gone else f"has room again ({usage[ns, claim]:.0f}% full).", [])
+            await report(ns, claim, "resolved", "is no longer in use." if gone else f"has room again ({usage[ns, claim]:.0f}% full).", [], gone=gone)
     for (ns, claim), w in mounted.items():
         pct = usage.get((ns, claim), 0)
         if pct < VOLUME_FULL_PCT or await scope_reason(ns, w["kind"], w["name"]) or not _claim(f"volume:{ns}/{claim}", "full"):
@@ -826,6 +841,12 @@ async def _sweep_once() -> None:
             healthy[t["id"]] = health.get((t["namespace"], t["kind"], t["workload"]), "ok") == "ok"
     for tid in l2.close_recovered(healthy):
         logger.info("watcher: L2 ticket %s closed. Healthy for %ss", tid, l2.RECOVERED_AFTER_S)
+
+    # 1c. Past incidents that are over: say so beside their outcome.
+    try:
+        await recovery.update(list(history), workloads, nodes)
+    except Exception:               # only bookkeeping: the rest of the sweep fixes things
+        logger.exception("watcher: could not update the incident history")
 
     _start_background_checks(workloads.get("items", []), nodes.get("items", []))
 
