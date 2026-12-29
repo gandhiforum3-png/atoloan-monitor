@@ -809,7 +809,9 @@ async def get_cluster_workloads() -> dict:
         paused = bool(spec.get("paused"))
         if stuck or (desired > 0 and ready == 0):
             health = "bad"
-        elif ready < desired or updated < desired or paused:
+        elif ready < desired or updated < desired or paused or (kind == "Deployment" and status.get("replicas", 0) > updated):
+            # The last: old pods are still there. With 1 replica, the old pod alone makes ready == desired
+            # while the new one can't even start (`kubectl rollout status` waits for the same thing).
             health = "warn"
         else:
             health = "ok"
