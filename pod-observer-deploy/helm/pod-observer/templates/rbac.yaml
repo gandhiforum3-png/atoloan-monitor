@@ -1,0 +1,236 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pod-observer
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+
+---
+{{- if eq (.Values.rbac.scope | default "cluster") "namespace" }}
+{{- fail "rbac.scope=namespace is no longer supported: the watcher needs cluster-wide pod and node access. Remove it, and limit what gets fixed with scope.includeNamespaces instead." }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pod-observer
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+rules:
+  # Observation (read-only)
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events", "nodes", "endpoints", "persistentvolumeclaims", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]              # auto-remediate opt-out / pause-until on a namespace
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]              # do a pod's referenced ConfigMaps exist / did they just change?
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list"]      # Multi-Attach holder; which volumes sit on one node's disk (Backups tab)
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list"]      # failed Jobs; backup CronJobs' last good run (Backups tab)
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list"]      # newest snapshot per volume (Backups tab); missing CRD = not installed
+  {{- if .Values.rbac.readSecrets }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]              # existence checks only (config races, imagePullSecrets). Opt-in
+  {{- end }}
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["get", "list"]      # rollout undo / history for StatefulSets and DaemonSets
+  # Add-on health (Add-ons tab): read-only. Missing CRDs are fine. Reported as "not installed".
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates", "issuers", "clusterissuers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets", "secretstores", "clustersecretstores"]
+    verbs: ["get", "list"]      # status only: these objects never hold secret values
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]      # does an Ingress backend have ready pods
+  {{- /* Write access only when something can write: dashboard fixes, or L1 in enforce
+         mode. Shadow mode dry-runs client-side and needs none. */}}
+  {{- $enforce := and .Values.watcher.enabled .Values.watcher.enableRemediation (eq .Values.watcher.remediationMode "enforce") }}
+  {{- if or .Values.dashboard.enableActions (and .Values.watcher.enableRemediation (eq .Values.watcher.remediationMode "enforce")) }}
+  # Remediation (write. Scoped to exactly what the L1 runbook and dashboard do)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]           # restart_pod
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale", "statefulsets", "statefulsets/scale", "daemonsets"]
+    verbs: ["patch", "update"]  # rollback, scale, patch memory limit (+ original-limit annotation), rollout restart
+  {{- end }}
+  {{- if or .Values.dashboard.enableActions (and $enforce .Values.autoRemediation.cordonBadNodes) }}
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]            # cordon (dashboard approval, or autoRemediation.cordonBadNodes) and uncordon
+  {{- end }}
+  {{- if and $enforce .Values.rbac.renewCertificates }}
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates/status"]
+    verbs: ["get", "patch"]     # the Issuing condition, like `cmctl renew`. kubectl reads it before patching
+  {{- end }}
+  {{- if and $enforce .Values.rbac.syncExternalSecrets }}
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["patch"]            # force-sync annotation
+  {{- end }}
+  {{- if and $enforce .Values.autoRemediation.growVolumes }}
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["patch"]            # expand a full volume, up to its workload's own cap
+  {{- end }}
+  {{- if .Values.autoRemediation.growVolumes }}
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]              # the kubelet's /metrics: how full volumes are. Not nodes/proxy, which allows exec
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]              # does it allow expansion
+  {{- end }}
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pod-observer
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pod-observer
+subjects:
+  - kind: ServiceAccount
+    name: pod-observer
+    namespace: {{ .Values.namespace.name }}
+
+---
+# Persistent state (remediation budgets, incident history, action log, dedupe)
+# lives in one ConfigMap in Pod Observer's own namespace. Nowhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-observer-state
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["pod-observer-state"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]           # first start only; create can't be limited by resourceNames
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-observer-state
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-observer-state
+subjects:
+  - kind: ServiceAccount
+    name: pod-observer
+    namespace: {{ .Values.namespace.name }}
+
+{{- /* Ops jobs: create Jobs only in the namespaces the templates name. */}}
+{{- if and .Values.dashboard.enableActions .Values.opsJobs }}
+{{- $namespaces := list }}
+{{- range .Values.opsJobs }}{{ $namespaces = append $namespaces .namespace }}{{ end }}
+{{- range $ns := $namespaces | uniq }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-observer-ops-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pod-observer.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]           # get / list come from the ClusterRole (failed-Job checks)
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-observer-ops-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pod-observer.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-observer-ops-jobs
+subjects:
+  - kind: ServiceAccount
+    name: pod-observer
+    namespace: {{ $.Values.namespace.name }}
+{{- end }}
+{{- end }}
+
+{{- /* Rerun failed Jobs that opted in: only in the namespaces listed. */}}
+{{- if and .Values.watcher.enabled .Values.watcher.enableRemediation (eq .Values.watcher.remediationMode "enforce") }}
+{{- range $ns := .Values.autoRemediation.rerunJobNamespaces | uniq }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-observer-rerun-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pod-observer.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-observer-rerun-jobs
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pod-observer.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-observer-rerun-jobs
+subjects:
+  - kind: ServiceAccount
+    name: pod-observer
+    namespace: {{ $.Values.namespace.name }}
+{{- end }}
+{{- end }}

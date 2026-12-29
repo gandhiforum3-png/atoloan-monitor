@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pod-observer-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: pod-observer-hub
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+# There's no built-in auth, and the API can restart, roll back and scale workloads:
+# so only the namespaces listed here may reach it. kubectl port-forward and the
+# kubelet's health probes don't go through NetworkPolicy and always work.
+# Needs a CNI that enforces NetworkPolicy (Calico, Cilium, most managed clusters).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pod-observer
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pod-observer
+  policyTypes: ["Ingress"]
+  {{- if not .Values.networkPolicy.allowFromNamespaces }}
+  ingress: []                      # nothing in the cluster; port-forward still works
+  {{- else }}
+  ingress:
+    {{- with .Values.networkPolicy.allowFromNamespaces }}
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - port: {{ $.Values.service.targetPort }}
+          protocol: TCP
+    {{- end }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,123 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pod-observer-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+spec:
+  # One replica: uptime history and alert state live in memory, so two would
+  # each alert and each show a different history.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pod-observer-hub
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pod-observer-hub
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: pod-observer-hub
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hub
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["uvicorn", "hub:app", "--host", "0.0.0.0", "--port", "8070", "--workers", "1"]
+          ports:
+            - name: http
+              containerPort: 8070
+              protocol: TCP
+          env:
+            - name: HUB_CONFIG
+              value: /config/hub-clusters.json
+            - name: HOME                     # kubectl's cache; the root filesystem is read-only
+              value: /tmp
+            - name: HUB_CHECK_SECONDS
+              value: {{ .Values.checks.intervalSeconds | quote }}
+            - name: HUB_CLOUD_SECONDS
+              value: {{ .Values.checks.cloudIntervalSeconds | quote }}
+            - name: HUB_SLOW_MS
+              value: {{ .Values.checks.slowMs | quote }}
+            - name: HUB_CERT_WARN_DAYS
+              value: {{ .Values.checks.certWarnDays | quote }}
+            - name: ALLOWED_HOSTS
+              value: {{ join "," .Values.allowedHosts | quote }}
+            {{- if .Values.cloudCredentials.gcpKeySecret }}
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /cloud-credentials/gcp/key.json
+            {{- end }}
+            {{- if .Values.notifications.webhookUrl }}
+            - name: HUB_NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: pod-observer-hub-notify
+                  key: webhook-url
+            {{- end }}
+          {{- with .Values.cloudCredentials.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.kubeconfigs.existingSecret }}
+            - { name: kubeconfigs, mountPath: /kubeconfigs, readOnly: true }
+            {{- end }}
+            {{- if .Values.cloudCredentials.gcpKeySecret }}
+            - { name: gcp-key, mountPath: /cloud-credentials/gcp, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: pod-observer-hub
+        - name: tmp
+          emptyDir: {}
+        {{- with .Values.kubeconfigs.existingSecret }}
+        - name: kubeconfigs
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+        {{- with .Values.cloudCredentials.gcpKeySecret }}
+        - name: gcp-key
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,13 @@
+# Two workers: the bad-node scenario needs somewhere for its pods to go.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+# Kubelet certificates signed by the cluster, as on managed clusters: Pod Observer verifies
+# them when it reads disk usage. e2e/run.sh approves the requests.
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    serverTLSBootstrap: true
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

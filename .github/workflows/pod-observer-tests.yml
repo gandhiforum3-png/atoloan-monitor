@@ -1,0 +1,27 @@
+name: Pod Observer tests
+
+on:
+  pull_request:
+    paths: ["pod-observer-deploy/**", ".github/workflows/pod-observer-tests.yml"]
+  push:
+    branches: [main]
+    paths: ["pod-observer-deploy/**", ".github/workflows/pod-observer-tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: pod-observer-deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # same as the Dockerfile
+      - run: pip install -r scripts/requirements-hub.txt
+      # The tests need a kubectl on PATH; the repo's fake one means no cluster is touched.
+      - run: PATH="$PWD/e2e/ui/bin:$PATH" ./run-tests.sh

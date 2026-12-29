@@ -1,0 +1,7 @@
+[
+  {"name": "dev", "kubeconfig": "~/.kube/config-dev", "endpoints": ["https://dev.example.com", "https://api.dev.example.com/health"], "cloud": {"provider": "aws", "region": "us-east-1", "ec2_tags": {"Environment": "dev", "Project": "myapp"}, "s3": ["myapp-uploads-dev"]}},
+  {"name": "prod", "kubeconfig": "~/.kube/config-prod", "context": "prod", "endpoints": ["https://example.com", "https://api.example.com/health"], "cloud": {"provider": "aws", "region": "us-east-1", "ec2_tags": {"Environment": "prod", "Project": "myapp"}, "rds": ["myapp-postgres-prod"], "s3": ["myapp-uploads-prod"], "ses_identities": ["example.com"]}},
+  {"name": "staging-gcp", "kubeconfig": "~/.kube/config-staging-gcp", "endpoints": ["https://staging.example.com"], "cloud": {"provider": "gcp", "project": "myapp-staging", "instance_labels": {"env": "staging"}, "cloud_sql": ["myapp-postgres"], "buckets": ["myapp-uploads-staging"]}},
+  {"name": "staging-azure", "kubeconfig": "~/.kube/config-staging-azure", "endpoints": ["https://staging2.example.com"], "cloud": {"provider": "azure", "subscription_id": "00000000-0000-0000-0000-000000000000", "resource_group": "myapp-staging", "vm_tags": {"env": "staging"}, "postgres": ["myapp-pg-staging"], "storage_accounts": ["myappuploadsstaging"]}},
+  {"name": "local", "url": "http://127.0.0.1:8080"}
+]

@@ -1,0 +1,21 @@
+{
+ "apiVersion": "v1",
+ "kind": "ConfigMap",
+ "metadata": {
+  "name": "pod-observer-state",
+  "namespace": "pod-observer",
+  "labels": {
+   "app.kubernetes.io/name": "pod-observer",
+   "app.kubernetes.io/component": "state"
+  }
+ },
+ "data": {
+  "l2": "{\"prod/api/OOMKilled\": {\"failure_class\": \"OOMKilled\", \"id\": \"prod/api/OOMKilled\", \"kind\": \"Deployment\", \"l1_tried\": [], \"l2_actions\": [\"Review kubectl describe pod output for the affected pod\", \"Check application logs from the last 24 hours for patterns\", \"Verify recent deployments with: kubectl rollout history deployment/<name>\", \"Profile memory usage under load (heap dump if Java/Node, pprof if Go)\", \"Review memory limits vs actual working set across all environments\", \"Consider enabling VPA for automatic limit tuning\"], \"namespace\": \"prod\", \"notes\": [{\"at\": 1790693450.051021, \"by\": \"L1\", \"text\": \"Escalated to L2.\"}], \"opened_at\": 1790693450.051011, \"owner\": \"\", \"pod\": \"api-7d9f-def34\", \"resolution\": \"escalated\", \"severity\": \"P2\", \"status\": \"open\", \"summary\": \"OOMKilled \\u2014 not auto-patched: no owning workload was passed to this run. Memory limit: 256Mi, usage: 250Mi.\", \"updated_at\": 1790711136.46307, \"workload\": \"api\"}}",
+  "budget": "[]",
+  "actions": "[]",
+  "pause": "{\"reason\": \"\", \"until\": 0.0}",
+  "history": "[{\"detected_at\": 1790633976.405671, \"failure_class\": \"NodeNotReady\", \"kind\": \"Node\", \"namespace\": \"\", \"pod\": \"node-c\", \"proposed_fix\": {\"action\": \"cordon_node\", \"label\": \"Cordon node-c\", \"params\": {\"node\": \"node-c\"}, \"why\": \"Stops new pods landing on a node that isn't running them.\"}, \"resolution\": \"needs_human\", \"severity\": \"P1\", \"summary\": \"Node node-c has been NotReady for 12 min (KubeletNotReady). Its pods are being evicted; approve cordoning it so nothing new is scheduled there.\"}, {\"detected_at\": 1790633916.405671, \"failure_class\": \"JobFailed\", \"kind\": \"Job\", \"namespace\": \"prod\", \"pod\": \"backup-1\", \"proposed_fix\": null, \"resolution\": \"escalated\", \"severity\": \"P3\", \"summary\": \"Job backup-1 (CronJob backup) failed: BackoffLimitExceeded \\u2014 Job has reached the specified backoff limit\"}]",
+  "incidents": "{}",
+  "notified": "{}"
+ }
+}

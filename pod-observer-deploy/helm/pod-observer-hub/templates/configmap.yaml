@@ -1,0 +1,12 @@
+{{- if not .Values.clusters }}
+{{- fail "pod-observer-hub: list at least one cluster under clusters (see values.yaml)" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pod-observer-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+data:
+  hub-clusters.json: {{ .Values.clusters | toJson | quote }}

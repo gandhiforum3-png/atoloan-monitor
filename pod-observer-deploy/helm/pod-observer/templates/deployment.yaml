@@ -1,0 +1,192 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pod-observer
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+spec:
+  # Exactly one replica, replaced (not rolled) on upgrade: the watcher acts on the
+  # cluster and owns the state ConfigMap, so two copies must never run at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pod-observer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pod-observer
+      annotations:
+        # The key and webhook are env vars: without this, changing them wouldn't reach the running pod.
+        checksum/secrets: {{ print (include (print $.Template.BasePath "/secret.yaml") .) (include (print $.Template.BasePath "/notify-secret.yaml") .) | sha256sum }}
+    spec:
+      serviceAccountName: pod-observer
+      automountServiceAccountToken: true
+      # On shutdown it finishes the incidents in progress (up to 20 s less than this)
+      # rather than cut a rollback off before it's verified.
+      terminationGracePeriodSeconds: {{ .Values.shutdownGraceSeconds }}
+      {{- if .Values.priorityClass.create }}
+      priorityClassName: pod-observer
+      {{- else if .Values.priorityClass.name }}
+      priorityClassName: {{ .Values.priorityClass.name }}
+      {{- end }}
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: pod-observer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+
+          env:
+            - name: POD_OBSERVER_VERSION
+              value: {{ .Chart.AppVersion | quote }}
+            - name: POD_NAMESPACE          # where the state ConfigMap lives
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pod-observer.secretName" . }}
+                  key: {{ include "pod-observer.secretKey" . }}
+            - name: CLAUDE_SEND_LOGS
+              value: {{ .Values.anthropic.sendLogs | quote }}
+            - name: CLAUDE_MODEL
+              value: {{ .Values.anthropic.model | quote }}
+            - name: CLAUDE_MAX_CALLS_PER_HOUR
+              value: {{ .Values.anthropic.maxCallsPerHour | quote }}
+            {{- with .Values.proxy.httpsProxy }}
+            # Outbound HTTPS (Claude, the webhook) through the corporate proxy. The API
+            # server must NOT go through it: kubectl honours these variables too.
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+            - name: HTTP_PROXY
+              value: {{ . | quote }}
+            - name: NO_PROXY
+              value: {{ printf "$(KUBERNETES_SERVICE_HOST),%s" (join "," $.Values.proxy.noProxy) | quote }}
+            {{- end }}
+            - name: WATCHER_ENABLED
+              value: {{ .Values.watcher.enabled | quote }}
+            - name: WATCHER_COOLDOWN_SECONDS
+              value: {{ .Values.watcher.cooldownSeconds | quote }}
+            - name: WATCHER_HISTORY_SIZE
+              value: {{ .Values.watcher.historySize | quote }}
+            - name: WATCHER_ENABLE_REMEDIATION
+              value: {{ .Values.watcher.enableRemediation | quote }}
+            - name: REMEDIATION_BUDGET_PER_WORKLOAD
+              value: {{ .Values.autoRemediation.budgetPerWorkloadPerHour | quote }}
+            - name: REMEDIATION_BUDGET_CLUSTER
+              value: {{ .Values.autoRemediation.budgetClusterPer10Min | quote }}
+            - name: ROLLBACK_WINDOW_MINUTES
+              value: {{ .Values.autoRemediation.rollbackWindowMinutes | quote }}
+            - name: CORDON_BAD_NODES
+              value: {{ .Values.autoRemediation.cordonBadNodes | quote }}
+            - name: GROW_VOLUMES
+              value: {{ .Values.autoRemediation.growVolumes | quote }}
+            - name: REMEDIATION_MODE
+              value: {{ .Values.watcher.remediationMode | quote }}
+            - name: WATCHER_MAX_CONCURRENT
+              value: {{ .Values.watcher.maxConcurrent | quote }}
+            {{- if .Values.notifications.webhookUrl }}
+            - name: NOTIFY_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: pod-observer-notify
+                  key: webhook-url
+            {{- end }}
+            - name: NOTIFY_REPEAT_MINUTES
+              value: {{ .Values.notifications.repeatMinutes | quote }}
+            - name: DASHBOARD_URL
+              value: {{ .Values.notifications.dashboardUrl | quote }}
+            - name: SCOPE_INCLUDE_NAMESPACES
+              value: {{ join "," .Values.scope.includeNamespaces | quote }}
+            - name: SCOPE_EXCLUDE_NAMESPACES
+              value: {{ append .Values.scope.excludeNamespaces .Values.namespace.name | uniq | join "," | quote }}
+            - name: DASHBOARD_ACTIONS_ENABLED
+              value: {{ .Values.dashboard.enableActions | quote }}
+            {{- if and .Values.dashboard.enableActions .Values.opsJobs }}
+            - name: OPS_JOBS
+              value: {{ .Values.opsJobs | toJson | quote }}
+            {{- end }}
+            - name: ALLOWED_HOSTS
+              value: {{ join "," .Values.dashboard.allowedHosts | quote }}
+            - name: SHUTDOWN_DRAIN_SECONDS
+              value: {{ max 10 (sub .Values.shutdownGraceSeconds 20) | quote }}
+            - name: KUBECTL_MAX_CONCURRENT
+              value: {{ .Values.kubectlMaxConcurrent | quote }}
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.service.targetPort }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: {{ .Values.service.targetPort }}
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+
+      volumes:
+        - name: tmp
+          emptyDir: {}
+
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: pod-observer
+
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      tolerations:
+        # Leave a dead node after 30 s instead of the default 5 min, so the ReplicaSet
+        # replaces this pod quickly. ponytail: on a network partition the old copy may
+        # still run until its node returns; leader election is the fix if that matters.
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.failoverSeconds }}
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.failoverSeconds }}
+        {{- with .Values.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

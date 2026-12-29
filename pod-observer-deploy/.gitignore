@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Dashboard tests
+node_modules/
+test-results/
+
+# Your own clusters and settings: copy hub-clusters.example.json, or write <name>.values.yaml
+/hub-clusters.json
+/*.values.yaml
+
+# Credentials
+.env
+.env.*
+*.pem
+*.key
+kubeconfig*
+
+.DS_Store

@@ -1,0 +1,22 @@
+import { chromium } from 'playwright';
+const B = process.env.BASE_URL || 'http://localhost:8090';
+import fs from 'fs';
+const b = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
+const p = await b.newPage();
+let failed = 0; const check = (n, c) => { if (!c) failed++; console.log(`${c ? 'PASS' : 'FAIL'} ${n}`); };
+const errs = []; p.on('pageerror', (e) => errs.push(e.message));
+await p.goto(`${B}/#/troubleshoot`); await p.waitForTimeout(1500);
+check('old #/troubleshoot link lands on Activity', (await p.textContent('#viewTitle')) === 'Activity');
+await p.click('#settingsBtn'); await p.waitForSelector('#modal input[name=key]');
+await p.evaluate(() => Promise.all(document.querySelector('.modal').getAnimations().map((a) => a.finished)));   // axe mid-fade-in reads faded text
+await p.addScriptTag({ path: 'node_modules/axe-core/axe.min.js' });
+const v = await p.evaluate(async () => (await axe.run('#modal')).violations.map((x) => x.id));
+check(`axe: settings modal (${v.join(',') || 'none'})`, v.length === 0);
+await p.fill('#modal input[name=key]', 'sk-ant-test'); await p.click('#modalOk'); await p.waitForTimeout(300);
+check('key saved to this browser', await p.evaluate(() => localStorage.getItem('podObserverApiKey') === 'sk-ant-test'));
+await p.click('#settingsBtn'); await p.check('#modal input[name=clear]'); await p.click('#modalOk'); await p.waitForTimeout(300);
+check('key forgotten', await p.evaluate(() => localStorage.getItem('podObserverApiKey') === null));
+check('no page errors', errs.length === 0);
+console.log(failed ? `${failed} FAILED` : 'all passed');
+await b.close();
+process.exit(failed ? 1 : 0);

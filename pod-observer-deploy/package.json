@@ -1,0 +1,9 @@
+{
+  "name": "pod-observer-deploy",
+  "private": true,
+  "scripts": {
+    "dev": "./run-local.sh",
+    "test": "./run-tests.sh",
+    "hub": "./run-hub.sh"
+  }
+}
