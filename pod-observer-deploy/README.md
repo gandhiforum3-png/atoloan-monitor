@@ -13,6 +13,46 @@ It installs with one Helm command on any cluster (EKS, GKE, AKS, k3s, kind):
 - Registry, namespace and RBAC scope are chart values (`--set`), so you
   never edit YAML by hand.
 
+**Start here:** [try it on your machine](#run-locally-no-image-no-helm) ·
+[what it needs and what it may do](#before-you-install) ·
+[build the image](#1-build-and-push-the-image-once-per-registry) ·
+[install](#2-install-on-any-cluster) ·
+[safety limits](#auto-remediation-safety) ·
+[several clusters](#one-dashboard-for-several-clusters-hub) ·
+[security](SECURITY.md) · [contributing](CONTRIBUTING.md)
+
+## Before you install
+
+**What it needs**
+
+| | |
+|---|---|
+| Kubernetes | A version within one minor of the image's kubectl (v1.36, so 1.35 to 1.37). For others, [build the image](#1-build-and-push-the-image-once-per-registry) with your version |
+| Helm | 3.14 or newer |
+| Rights | Cluster admin for the install: it creates a ClusterRole and a PriorityClass |
+| Room | One pod, 100m CPU and 192Mi memory requested, 512Mi limit |
+| Optional | metrics-server (CPU and memory use), a CNI that enforces NetworkPolicy, Prometheus Operator, a Claude API key |
+
+**What it may do in your cluster**
+
+The chart grants only what the settings you choose need:
+
+| Setting | Access |
+|---|---|
+| Always | Reads pods and their logs, events, nodes, workloads, Jobs, volumes, Services, Ingresses and ConfigMaps in every namespace. Writes one ConfigMap in its own namespace |
+| `dashboard.enableActions=true` (default), or `watcher.remediationMode=enforce` | Deletes pods; patches Deployments, StatefulSets and DaemonSets |
+| Either of those (for enforce, with `autoRemediation.cordonBadNodes`, on by default) | Patches nodes, to cordon and uncordon |
+| `enforce` | Patches ExternalSecrets and certificate status (`rbac.syncExternalSecrets` and `rbac.renewCertificates` turn these off) |
+| `rbac.readSecrets`, `autoRemediation.growVolumes`, `autoRemediation.rerunJobNamespaces`, `opsJobs` (all off by default) | Reads Secrets; grows volumes; creates Jobs in the namespaces you list |
+
+For an install that can't change anything, use `--set dashboard.enableActions=false` and
+leave `watcher.remediationMode` at `shadow`. Pod Observer reads logs and ConfigMaps
+everywhere and has no login, so treat access to it like read access to the whole
+cluster. [SECURITY.md](SECURITY.md) has the details.
+
+**What leaves the cluster:** nothing by default without a Claude key and a webhook. With
+them, [masked](#data-sent-to-claude) incident details go to those two places only.
+
 ## Run locally (no image, no Helm)
 
 ```bash
@@ -22,7 +62,10 @@ kind create cluster --name pod-observer   # skip if kubectl already points at a 
 
 It uses your current kube context, runs in shadow mode (no fixes applied;
 `export REMEDIATION_MODE=enforce` to change that) and doesn't persist state.
-Set `ANTHROPIC_API_KEY` to enable L2; without it `/ready` reports `degraded`.
+The dashboard's fix buttons do work, with your own kubeconfig's rights;
+`export DASHBOARD_ACTIONS_ENABLED=false` turns them off.
+Set `ANTHROPIC_API_KEY` for "Ask Claude"; without it `/ready` reports `degraded`,
+and everything else works.
 
 ## One dashboard for several clusters (hub)
 
