@@ -420,6 +420,7 @@ async def _record(name: str, namespace: str, kind: str, resolution: str, severit
         "failure_class": failure_class,
         "summary":       summary,
         "proposed_fix":  proposed_fix,
+        "incident":      incident,
     }
     if kind == "Pod":
         entry["workload"] = {"kind": workload[0], "name": workload[1]} if workload else None
@@ -852,7 +853,8 @@ async def _sweep_once() -> None:
 
     # 1c. Past incidents that are over: say so beside their outcome.
     try:
-        await recovery.update(list(history), workloads, nodes)
+        for rows in await recovery.update(list(history), workloads, nodes):
+            await _announce_recovery(rows)
     except Exception:               # only bookkeeping: the rest of the sweep fixes things
         logger.exception("watcher: could not update the incident history")
 
@@ -971,14 +973,25 @@ def _should_notify(incident: str, resolution: str, acted: bool, now: float) -> b
     return True
 
 
+async def _announce_recovery(rows: list[dict]) -> None:
+    """Whoever heard that this failed hears that it's over, once, however it got fixed. rows: one subject's, newest first."""
+    now = time.time()
+    told = [r for r in rows if _notified.get(r.get("incident"), ("resolved",))[0] != "resolved"]
+    if not told:
+        return                          # nobody was told, or they already know
+    for r in told:
+        _notified[r["incident"]] = ("resolved", now)
+    await _notify({**told[0], "resolution": "recovered", "summary": told[0]["recovery"]["detail"]}, [])
+
+
 def _notification(entry: dict, remediations: list) -> dict:
-    icon = {"resolved": "✅", "escalated": "🚨", "needs_human": "🙋", "proposed": "👀"}.get(entry["resolution"], "ℹ️")
+    icon = {"resolved": "✅", "escalated": "🚨", "needs_human": "🙋", "proposed": "👀", "recovered": "✅"}.get(entry["resolution"], "ℹ️")
     lines = [f"{icon} *{entry['resolution'].replace('_', ' ').upper()}* [{entry['severity']}] "
              f"{entry['namespace']}/{entry['pod']} - {entry['failure_class']}", entry["summary"]]
     actions = [f"{r.action} -> {'ok' if r.success else 'failed'}{' (dry-run)' if r.dry_run else ''}" for r in remediations]
     if actions:
         lines.append("Actions: " + ", ".join(actions))
-    if entry.get("proposed_fix"):
+    if entry.get("proposed_fix") and entry["resolution"] != "recovered":
         lines.append(f"Needs approval: {entry['proposed_fix']['label']}. {entry['proposed_fix']['why']}")
     link = f"{DASHBOARD_URL}/#pod={entry['namespace']}/{entry['pod']}" if DASHBOARD_URL else None
     if link:

@@ -646,8 +646,8 @@ Secrets, which many security teams forbid, so it's opt-in.
 
 **Notifications.** Set `notifications.webhookUrl` (a Slack incoming webhook,
 or any HTTPS endpoint that takes JSON) to get a message whenever L1 fixes
-something, escalates, proposes a fix in shadow mode, or sees an incident
-recover. Set `notifications.dashboardUrl` to add an "Open" link to the pod.
+something, escalates, proposes a fix in shadow mode, or an incident it told you
+about recovers, whoever fixed it. Set `notifications.dashboardUrl` to add an "Open" link to the pod.
 An unchanged incident is repeated at most every `notifications.repeatMinutes`
 (default 60). An escalated incident that stays the same isn't re-diagnosed for
 30 minutes, so a stuck pod doesn't generate a Claude call every few minutes.

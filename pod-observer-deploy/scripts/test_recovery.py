@@ -225,9 +225,67 @@ async def test_sweep_marks_recovery():
         watcher.history.clear()
 
 
+async def test_recovery_is_announced_once():
+    """The channel that heard "escalated" also hears that it's over, whoever fixed it."""
+    sent = []
+    async def post(entry, remediations): sent.append((entry["resolution"], entry["pod"], entry["summary"]))
+    async def workloads(): return wl()
+    async def nodes(): return NODES
+    async def jobs(*_a, **_kw): return []
+    saved = watcher._notify, obs.get_cluster_workloads, obs.get_cluster_nodes, obs.get_failed_jobs, watcher._start_background_checks
+    watcher._notify = post
+    obs.get_cluster_workloads, obs.get_cluster_nodes, obs.get_failed_jobs, watcher._start_background_checks = workloads, nodes, jobs, lambda *_a: None
+
+    async def recover():
+        await watcher._sweep_once()
+        recovery._since = {k: (s, t - W) for k, (s, t) in recovery._since.items()}
+        await watcher._sweep_once()
+        await watcher._sweep_once()
+        out = sent[:]
+        sent.clear()
+        return out
+
+    async def fail(pod="web-1", resolution="escalated", owner=("Deployment", "web"), incident="prod/web/CrashLoopBackOff"):
+        await watcher._record(pod, "prod", "Pod", resolution, "P2", "CrashLoopBackOff", "bad tag", [], None, incident=incident, workload=owner)
+
+    try:
+        recovery.forget(); watcher.history.clear(); watcher._notified.clear()
+        # Two pods of one Deployment are one recovery.
+        await fail("web-1"); await fail("web-2")
+        assert [s[0] for s in sent] == ["escalated"]
+        sent.clear()
+        out = await recover()
+        assert len(out) == 1 and out[0][0] == "recovered" and "deployment/web is healthy" in out[0][2], out
+        # A relapse is news right away, and so is its recovery.
+        await fail()
+        assert [s[0] for s in sent] == ["escalated"], sent
+        sent.clear()
+        assert [s[0] for s in await recover()] == ["recovered"]
+        # Nobody was told about it, or already heard it's resolved: nothing to take back.
+        await fail(resolution="waiting", incident="prod/web/ImagePullBackOff")
+        await fail(incident="prod/web/OOMKilled"); watcher._notified["prod/web/OOMKilled"] = ("resolved", time.time())
+        sent.clear()
+        assert await recover() == []
+        # Rows from before this version don't say which incident they were.
+        watcher.history.clear(); watcher.history.append(row())
+        assert await recover() == []
+        # A deleted pod isn't a recovery.
+        pods()
+        await fail("solo", owner=None, incident="prod/solo/CrashLoopBackOff")
+        sent.clear()
+        assert await recover() == []
+        assert watcher.history[0]["recovery"]["state"] == "gone"
+    finally:
+        watcher._notify, obs.get_cluster_workloads, obs.get_cluster_nodes, obs.get_failed_jobs, watcher._start_background_checks = saved
+        watcher.history.clear(); watcher._notified.clear(); recovery.forget()
+
+    text = watcher._notification({**row(), "resolution": "recovered", "summary": "deployment/web is healthy"}, [])["text"]
+    assert text.startswith("✅ *RECOVERED*") and "prod/web-1" in text, text
+
+
 if __name__ == "__main__":
     for t in (test_workload_pod, test_bare_and_legacy_pods, test_other_kinds, test_watcher_rows,
               test_diagnosis_only_rows_know_their_workload,
-              test_single_replica_rollout_is_not_healthy, test_sweep_marks_recovery):
+              test_single_replica_rollout_is_not_healthy, test_sweep_marks_recovery, test_recovery_is_announced_once):
         asyncio.run(t())
     print("recovery ok")

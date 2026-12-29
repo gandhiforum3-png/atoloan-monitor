@@ -88,8 +88,11 @@ async def _lookup(subject: tuple) -> Verdict:
     return ("recovered", "The pod is running and ready") if s.phase.value == "Running" and s.ready else None
 
 
-async def update(history: Iterable[dict], workloads: dict, nodes: dict, now: Optional[float] = None) -> None:
-    """Settle the rows whose subject has stayed healthy, or gone, for l2.RECOVERED_AFTER_S. Called every sweep."""
+async def update(history: Iterable[dict], workloads: dict, nodes: dict, now: Optional[float] = None) -> list[list[dict]]:
+    """
+    Settle the rows whose subject has stayed healthy, or gone, for l2.RECOVERED_AFTER_S. Called every sweep.
+    Returns the rows that recovered just now, one list per subject. Gone isn't a recovery.
+    """
     now = time.time() if now is None else now
     rows: dict[tuple, list[dict]] = {}
     for r in history:
@@ -113,6 +116,7 @@ async def update(history: Iterable[dict], workloads: dict, nodes: dict, now: Opt
     for seen in (_since, _asked):
         for s in [s for s in seen if s not in rows]:
             del seen[s]
+    recovered = []
     for s, verdict in verdicts.items():
         if verdict is None:
             _since.pop(s, None)
@@ -124,4 +128,7 @@ async def update(history: Iterable[dict], workloads: dict, nodes: dict, now: Opt
         if now - since >= l2.RECOVERED_AFTER_S:
             for r in rows[s]:
                 settle(r, state, since, detail)
+            if state == "recovered":
+                recovered.append(rows[s])
             del _since[s]
+    return recovered
