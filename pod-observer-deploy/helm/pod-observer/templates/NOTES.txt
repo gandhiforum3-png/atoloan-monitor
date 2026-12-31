@@ -1,0 +1,40 @@
+pod-observer is deploying to namespace "{{ .Values.namespace.name }}".
+
+Check rollout status:
+  kubectl rollout status deployment/pod-observer -n {{ .Values.namespace.name }}
+
+Port-forward to try it locally:
+  kubectl port-forward -n {{ .Values.namespace.name }} svc/pod-observer 8080:{{ .Values.service.port }}
+
+Check it's ready (kubectl works, API key set), in a second terminal:
+  curl -s localhost:8080/ready
+
+Open the dashboard (incident timeline, logs, on-demand diagnosis) in a browser:
+  http://localhost:8080/
+
+
+Note: there is no built-in authentication. Anyone who can reach this Service
+can view the cluster and apply fixes. Keep it internal (ClusterIP + port-forward).
+
+Or drive it from the CLI:
+  curl -X POST localhost:8080/l1/diagnose \
+    -H 'Content-Type: application/json' \
+    -d '{"pod": "some-pod-name", "namespace": "default"}'
+
+Auto-remediation: {{ if not .Values.watcher.enableRemediation }}off (diagnose only){{ else }}{{ .Values.watcher.remediationMode }}{{ end }}
+{{- if and .Values.watcher.enableRemediation (eq .Values.watcher.remediationMode "shadow") }}
+  Shadow mode: L1 records the fix it WOULD apply ("proposed") but changes nothing.
+  Review the proposals, then enable fixes with:
+    helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reset-then-reuse-values --set watcher.remediationMode=enforce
+{{- end }}
+Notifications: {{ if or .Values.notifications.webhookUrl .Values.notifications.existingSecret }}on{{ else }}off (set notifications.webhookUrl or notifications.existingSecret){{ end }}
+
+Auto-fix scope: {{ if .Values.scope.includeNamespaces }}{{ join ", " .Values.scope.includeNamespaces }}{{ else }}every namespace{{ end }} (except {{ join ", " .Values.scope.excludeNamespaces }}, {{ .Values.namespace.name }})
+  Pod Observer watches every namespace; set scope.includeNamespaces to limit what it fixes.
+
+Network access: {{ if not .Values.networkPolicy.enabled }}open to the whole cluster (networkPolicy.enabled=false){{ else if .Values.networkPolicy.allowFromNamespaces }}only from namespaces {{ join ", " .Values.networkPolicy.allowFromNamespaces }}{{ else }}kubectl port-forward only{{ end }}
+{{- if .Values.networkPolicy.enabled }}
+  Behind an Ingress, or scraped by Prometheus? Add that namespace:
+    --set 'networkPolicy.allowFromNamespaces={ingress-nginx,monitoring}'
+{{- end }}
+Metrics: GET /metrics{{ if .Values.metrics.serviceMonitor.enabled }} (ServiceMonitor created){{ end }}{{ if .Values.metrics.prometheusRule.enabled }}, alerts installed{{ end }}

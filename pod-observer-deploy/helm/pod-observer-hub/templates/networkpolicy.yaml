@@ -1,0 +1,17 @@
+{{- if .Values.networkPolicy.enabled }}
+# No login yet, and the hub can apply fixes in every cluster: nothing in the cluster
+# may reach it. kubectl port-forward and the kubelet's probe still work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pod-observer-hub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pod-observer-hub
+  policyTypes: ["Ingress"]
+  ingress: []
+{{- end }}

@@ -1,0 +1,21 @@
+{{- /* Not rendered when it's there without this chart:
+     - it's the release's own namespace, which Helm needs before it installs anything
+       (`-n pod-observer --create-namespace`): creating it again fails the install;
+     - it exists and no Helm release owns it.
+     One a release already owns stays rendered, or an upgrade would delete it. */}}
+{{- $existing := lookup "v1" "Namespace" "" .Values.namespace.name }}
+{{- $owned := dig "metadata" "annotations" "meta.helm.sh/release-name" "" $existing }}
+{{- $ours := and (not $existing) (ne .Release.Namespace .Values.namespace.name) }}
+{{- if and .Values.namespace.create (or $owned $ours) }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+    # Pod Observer meets the "restricted" Pod Security profile; enforce it so nothing
+    # less locked-down can run next to a pod that can change the cluster.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+{{- end }}

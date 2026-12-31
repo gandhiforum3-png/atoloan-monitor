@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+Fake kubectl for the dashboard tests: a small canned cluster (a crash-looping OOMKilled pod,
+an unschedulable pod, a NotReady node, an Argo-managed Deployment). Pod Observer's state
+ConfigMap is read from / written to $FAKE_KUBECTL_STATE (e2e/ui/run.sh seeds it each run).
+"""
+import hashlib, json, os, sys
+from datetime import datetime, timedelta, timezone
+def T(minutes=0):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+a = sys.argv[1:]
+NOW = T(180)
+
+def ctr(name, image, ready=True, restarts=0, state=None, last=None):
+    return {"name": name, "image": image, "imageID": f"{image.split(':')[0]}@sha256:{hashlib.sha256(image.encode()).hexdigest()}",
+            "ready": ready, "restartCount": restarts,
+            "state": state or {"running": {"startedAt": NOW}}, "lastState": last or {}}
+
+def pod(ns, name, phase, statuses, node="node-a", owner=None, mem="256Mi", cpu="500m"):
+    return {"metadata": {"namespace": ns, "name": name, "creationTimestamp": NOW,
+                         "ownerReferences": [owner] if owner else [], "labels": {"app": name.split("-")[0]}},
+            "spec": {"nodeName": node, "containers": [{"name": s["name"], "image": s["image"],
+                     "resources": {"limits": {"memory": mem, "cpu": cpu}, "requests": {"memory": "128Mi", "cpu": "100m"}}} for s in statuses]},
+            "status": {"phase": phase, "podIP": "10.0.0.5", "startTime": NOW, "containerStatuses": statuses,
+                       "conditions": [{"type": "Ready", "status": "True" if all(s["ready"] for s in statuses) and statuses else "False"},
+                                      {"type": "PodScheduled", "status": "True" if node else "False"}]}}
+
+RS = {"kind": "ReplicaSet", "name": "api-7d9f"}
+PODS = [
+    pod("prod", "api-7d9f-abc12", "Running", [ctr("api", "reg/api:1.4.2")], owner=RS),
+    pod("prod", "api-7d9f-def34", "Running", [ctr("api", "reg/api:1.4.2", ready=False, restarts=7,
+        state={"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 5m0s restarting failed container"}},
+        last={"terminated": {"exitCode": 137, "reason": "OOMKilled", "finishedAt": T(2)}})], owner=RS, node="node-b"),
+    pod("prod", "db-0", "Running", [ctr("postgres", "postgres:16")], owner={"kind": "StatefulSet", "name": "db"}),
+    pod("default", "batch-x", "Pending", [], node=None),
+]
+PODS[3]["status"]["containerStatuses"] = []
+PODS[3]["spec"]["containers"] = [{"name": "job", "image": "reg/batch:1", "resources": {"requests": {"cpu": "8"}}}]
+PODS[3]["status"]["conditions"] = [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]
+
+def out(obj): print(json.dumps(obj)); sys.exit(0)
+
+CM = os.environ["FAKE_KUBECTL_STATE"]
+if a[:2] == ["get", "configmap"]:
+    if not os.path.exists(CM):
+        print(f'Error from server (NotFound): configmaps "{a[2]}" not found', file=sys.stderr); sys.exit(1)
+    print(open(CM).read()); sys.exit(0)
+if a[:1] == ["apply"] and "--server-side" in a:
+    open(CM, "w").write(sys.stdin.read()); print("configmap/pod-observer-state serverside-applied"); sys.exit(0)
+cmd = [x for x in a if x != "-o" and x != "json"]
+if a[:1] == ["version"]: print("Client Version: v1.30.0"); sys.exit(0)
+if a[:2] == ["get", "pods"]:
+    ns = a[a.index("-n") + 1] if "-n" in a else None
+    out({"items": [p for p in PODS if ns is None or p["metadata"]["namespace"] == ns]})
+if a[:2] == ["get", "pod"]:
+    name, ns = a[2], a[a.index("-n") + 1]
+    for p in PODS:
+        if p["metadata"]["name"] == name and p["metadata"]["namespace"] == ns: out(p)
+    print(f'Error from server (NotFound): pods "{name}" not found', file=sys.stderr); sys.exit(1)
+if a[:2] == ["get", "replicasets"]:
+    def rs(name, rev, age, ready, img):
+        return {"metadata": {"name": name, "creationTimestamp": T(age), "annotations": {"deployment.kubernetes.io/revision": str(rev)},
+                             "ownerReferences": [{"kind": "Deployment", "name": "api"}]},
+                "spec": {"replicas": 3 if rev == 12 else 0, "template": {"spec": {"containers": [{"image": img}]}}},
+                "status": {"readyReplicas": ready}}
+    out({"items": [rs("api-7d9f", 12, 8, 2, "reg/api:1.4.2"), rs("api-5c1a", 11, 60 * 24 * 3, 0, "reg/api:1.4.1"),
+                   {"metadata": {"name": "other-1", "ownerReferences": [{"kind": "Deployment", "name": "web"}]}}]})
+if a[:2] == ["get", "replicaset"]:
+    out({"metadata": {"name": a[2], "ownerReferences": [{"kind": "Deployment", "name": "api"}]}})
+if a[:2] == ["get", "deployment"]:
+    out({"metadata": {"name": a[2], "labels": {"argocd.argoproj.io/instance": "payments"} if a[2] == "api" else {}}, "spec": {"replicas": 3, "template": {"spec": {"containers": [{"name": "api", "resources": {"limits": {"memory": "256Mi"}}}]}}},
+         "status": {"availableReplicas": 2, "updatedReplicas": 3, "conditions": [{"type": "Progressing", "status": "True", "reason": "NewReplicaSetAvailable"}, {"type": "Available", "status": "False"}]}})
+if a[:2] == ["get", "deployments,statefulsets,daemonsets"]:
+    out({"items": [
+        {"kind": "Deployment", "metadata": {"namespace": "prod", "name": "api", "labels": {"argocd.argoproj.io/instance": "payments"}, "annotations": {"deployment.kubernetes.io/revision": "12"}},
+         "spec": {"replicas": 3, "selector": {"matchLabels": {"app": "api"}}, "template": {"spec": {"containers": [{"name": "api", "image": "reg/api:1.4.2"}]}}},
+         "status": {"readyReplicas": 2, "updatedReplicas": 3, "availableReplicas": 2, "conditions": [{"type": "Progressing", "reason": "NewReplicaSetAvailable"}]}},
+        {"kind": "Deployment", "metadata": {"namespace": "prod", "name": "web"},
+         "spec": {"replicas": 2, "template": {"spec": {"containers": [{"name": "web", "image": "reg/web:2.0"}]}}},
+         "status": {"readyReplicas": 0, "updatedReplicas": 1, "conditions": [{"type": "Progressing", "reason": "ProgressDeadlineExceeded", "message": "ReplicaSet web-55 has timed out progressing."}]}},
+        {"kind": "StatefulSet", "metadata": {"namespace": "prod", "name": "db"}, "spec": {"replicas": 1, "template": {"spec": {"containers": [{"name": "postgres", "image": "postgres:16"}]}}},
+         "status": {"readyReplicas": 1, "updatedReplicas": 1}},
+        {"kind": "DaemonSet", "metadata": {"namespace": "kube-system", "name": "node-exporter"}, "spec": {"template": {"spec": {"containers": [{"name": "node-exporter", "image": "prom/node-exporter"}]}}},
+         "status": {"desiredNumberScheduled": 2, "numberReady": 2, "updatedNumberScheduled": 2, "numberAvailable": 2}},
+    ]})
+if a[:2] == ["get", "nodes"]:
+    def node(n, ready, pressure=False, cordon=False):
+        return {"metadata": {"name": n, "creationTimestamp": T(60*24*27), "labels": {"node-role.kubernetes.io/worker": ""}},
+                "spec": {"unschedulable": cordon, "taints": [{"key": "dedicated", "value": "db", "effect": "NoSchedule"}] if cordon else []},
+                "status": {"allocatable": {"cpu": "4", "memory": "16Gi"}, "nodeInfo": {"kubeletVersion": "v1.30.2"},
+                           "conditions": [{"type": "Ready", "status": "True" if ready else "False", "reason": "KubeletReady" if ready else "KubeletNotReady", "message": "PLEG is not healthy"},
+                                          {"type": "MemoryPressure", "status": "True" if pressure else "False"}]}}
+    out({"items": [node("node-a", True), node("node-b", True, pressure=True), node("node-c", False, cordon=True)]})
+if a[:2] == ["get", "events"]:
+    evs = [
+        {"type": "Warning", "reason": "BackOff", "message": "Back-off restarting failed container api", "count": 42, "lastTimestamp": T(1),
+         "metadata": {"namespace": "prod"}, "involvedObject": {"kind": "Pod", "name": "api-7d9f-def34"}, "source": {"component": "kubelet"}},
+        {"type": "Warning", "reason": "FailedScheduling", "message": "0/3 nodes are available: 3 Insufficient cpu.", "count": 5, "lastTimestamp": T(3),
+         "metadata": {"namespace": "default"}, "involvedObject": {"kind": "Pod", "name": "batch-x"}, "source": {"component": "default-scheduler"}},
+        {"type": "Normal", "reason": "Pulled", "message": "Successfully pulled image", "count": 1, "lastTimestamp": T(40),
+         "metadata": {"namespace": "prod"}, "involvedObject": {"kind": "Pod", "name": "api-7d9f-abc12"}, "source": {"component": "kubelet"}},
+    ]
+    sel = next((x.split("involvedObject.name=", 1)[1].split(",")[0] for x in a if "involvedObject.name=" in x), None)
+    if sel:
+        evs = [e for e in evs if e["involvedObject"]["name"] == sel]
+    out({"items": evs})
+if a[:2] == ["get", "resourcequota"]:
+    out({"items": [{"metadata": {"name": "compute"}, "status": {"hard": {"pods": "20", "limits.memory": "8Gi"}, "used": {"pods": "4", "limits.memory": "1Gi"}}}]})
+# ---- add-ons (Add-ons tab) ----
+def FUT(days): return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def ready(ok, reason="", msg=""): return {"conditions": [{"type": "Ready", "status": "True" if ok else "False", "reason": reason, "message": msg}]}
+ADDONS = {
+    "certificates.cert-manager.io": [
+        {"metadata": {"namespace": "prod", "name": "web-tls"}, "spec": {"secretName": "web-tls", "dnsNames": ["shop.example.com"], "issuerRef": {"kind": "ClusterIssuer", "name": "letsencrypt"}},
+         "status": {**ready(True, "Ready"), "notAfter": FUT(60), "renewalTime": FUT(30)}},
+        {"metadata": {"namespace": "prod", "name": "admin-tls"}, "spec": {"secretName": "admin-tls", "dnsNames": ["admin.example.com"], "issuerRef": {"kind": "ClusterIssuer", "name": "letsencrypt"}},
+         "status": {**ready(False, "Failed", "ACME challenge failed: 403"), "notAfter": FUT(6), "renewalTime": FUT(-24)}}],
+    "issuers.cert-manager.io": [],
+    "clusterissuers.cert-manager.io": [{"metadata": {"name": "letsencrypt"}, "status": ready(True, "ACMEAccountRegistered")}],
+    "externalsecrets.external-secrets.io": [
+        {"metadata": {"namespace": "prod", "name": "db-creds"}, "spec": {"secretStoreRef": {"kind": "ClusterSecretStore", "name": "aws"}, "refreshInterval": "1h", "target": {"name": "db-creds"}},
+         "status": {**ready(False, "SecretSyncedError", "could not get secret data from provider"), "refreshTime": T(90)}}],
+    "secretstores.external-secrets.io": [],
+    "clustersecretstores.external-secrets.io": [{"metadata": {"name": "aws"}, "spec": {"provider": {"aws": {"region": "us-east-2"}}},
+                                                 "status": ready(False, "InvalidProviderConfig", "AccessDeniedException")}],
+    "ingresses.networking.k8s.io": [
+        {"metadata": {"namespace": "prod", "name": "web"}, "spec": {"ingressClassName": "nginx", "tls": [{"secretName": "web-tls"}],
+         "rules": [{"host": "shop.example.com", "http": {"paths": [{"path": "/", "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}}]},
+         "status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.10"}]}}},
+        {"metadata": {"namespace": "prod", "name": "admin"}, "spec": {"ingressClassName": "nginx",
+         "rules": [{"host": "admin.example.com", "http": {"paths": [{"path": "/", "backend": {"service": {"name": "admin-ui", "port": {"number": 80}}}}]}}]},
+         "status": {"loadBalancer": {}}}],
+    "endpointslices.discovery.k8s.io": [{"metadata": {"namespace": "prod", "labels": {"kubernetes.io/service-name": "web"}},
+                                         "endpoints": [{"conditions": {"ready": True}}]}],
+    # ---- backups (Backups tab) ----
+    "cronjobs.batch": [
+        {"metadata": {"namespace": "prod", "name": "pg-backup", "creationTimestamp": T(43200)}, "spec": {"schedule": "0 3 * * *"},
+         "status": {"lastSuccessfulTime": T(3120), "lastScheduleTime": T(240)}},
+        {"metadata": {"namespace": "prod", "name": "cleanup", "creationTimestamp": T(1440)}, "spec": {"schedule": "*/5 * * * *"}, "status": {}}],
+    "jobs.batch": [{"metadata": {"namespace": "prod", "name": "pg-backup-29001", "creationTimestamp": T(240),
+                                 "ownerReferences": [{"kind": "CronJob", "name": "pg-backup"}]},
+                    "status": {"conditions": [{"type": "Failed", "status": "True", "message": "pg_dump: connection refused"}]}}],
+    "persistentvolumeclaims": [
+        {"metadata": {"namespace": "prod", "name": "data-db-0"}, "spec": {"volumeName": "pv-db", "storageClassName": "local-path", "resources": {"requests": {"storage": "20Gi"}}}, "status": {"phase": "Bound"}},
+        {"metadata": {"namespace": "staging", "name": "uploads"}, "spec": {"volumeName": "pv-up", "storageClassName": "local-path", "resources": {"requests": {"storage": "5Gi"}}}, "status": {"phase": "Bound"}},
+        {"metadata": {"namespace": "staging", "name": "cache", "annotations": {"pod-observer.io/backup": "none"}}, "spec": {"volumeName": "pv-c", "storageClassName": "local-path"}, "status": {"phase": "Bound"}}],
+    "persistentvolumes": [
+        {"metadata": {"name": "pv-db"}, "spec": {"hostPath": {"path": "/var/lib/rancher/k3s/storage/pv-db"}}},
+        {"metadata": {"name": "pv-up"}, "spec": {"hostPath": {"path": "/opt/local-path/pv-up"},
+         "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["node-a"]}]}]}}}},
+        {"metadata": {"name": "pv-c"}, "spec": {"hostPath": {"path": "/tmp/c"}}}],
+}
+if a[:2] == ["get", "volumesnapshots.snapshot.storage.k8s.io"]:
+    sys.stderr.write('error: the server doesn\'t have a resource type "volumesnapshots"\n'); sys.exit(1)
+if a[:1] == ["get"] and a[1] in ADDONS: out({"items": ADDONS[a[1]]})
+if a[:3] == ["get", "services", "-A"]:
+    out({"items": [{"metadata": {"namespace": "prod", "name": "web"}, "spec": {"type": "ClusterIP"}},
+                   {"metadata": {"namespace": "ingress-nginx", "name": "ingress-nginx-controller", "labels": {"app.kubernetes.io/name": "ingress-nginx"}},
+                    "spec": {"type": "LoadBalancer"}, "status": {"loadBalancer": {}}}]})
+if a[:2] == ["get", "deployments,daemonsets"]:
+    out({"items": [{"kind": "Deployment", "metadata": {"namespace": "ingress-nginx", "name": "ingress-nginx-controller", "labels": {"app.kubernetes.io/name": "ingress-nginx"}},
+                    "spec": {"replicas": 1}, "status": {"readyReplicas": 1}}]})
+if a[:2] in (["get", "pvc"], ["get", "services"]): out({"items": []})
+if a[:1] == ["top"]:
+    if a[1] == "nodes": print("node-a 1200m 30% 6Gi 37%\nnode-b 3500m 87% 15Gi 93%"); sys.exit(0)
+    if "-A" in a: print("prod api-7d9f-abc12 api 20m 120Mi\nprod api-7d9f-def34 api 90m 250Mi\nprod db-0 postgres 50m 900Mi"); sys.exit(0)
+    print(f"{a[2]} api 90m 250Mi"); sys.exit(0)
+if a[:1] == ["describe"]: print(f"Name:         {a[2]}\nNamespace:    {a[a.index('-n')+1] if '-n' in a else ''}\nStatus:       fake describe output"); sys.exit(0)
+if a[:1] == ["logs"]:
+    print("\n".join(f"{T(8-i)} INFO request ok id={i}" for i in range(8)) + "\njava.lang.OutOfMemoryError: Java heap space\n\tat com.example.Api.handle(Api.java:42)"); sys.exit(0)
+if a[:1] in (["delete"], ["scale"], ["rollout"], ["patch"], ["cordon"]):
+    print(f"ok: {' '.join(a)}"); sys.exit(0)
+print(f"fake kubectl: unhandled {a}", file=sys.stderr); sys.exit(1)

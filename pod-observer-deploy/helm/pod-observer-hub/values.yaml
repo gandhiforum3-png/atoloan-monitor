@@ -1,0 +1,97 @@
+# values.yaml for the hub. Install it once (in any cluster), next to the Pod Observer
+# installed in each cluster it shows:
+#   helm upgrade --install pod-observer-hub helm/pod-observer-hub \
+#     -n pod-observer-hub --create-namespace -f myproject-hub.values.yaml
+#
+# No login yet: anyone who reaches the hub can apply fixes in every cluster. So it is
+# ClusterIP only, the NetworkPolicy lets nothing in the cluster reach it, and you open
+# it with `kubectl port-forward` (see NOTES after install).
+
+image:
+  repository: YOUR_REGISTRY/k8s-pod-observer   # the same image as the pod-observer chart
+  tag: "1.0.0"
+  digest: ""            # sha256:... pins the exact image; the tag is then ignored
+  pullPolicy: IfNotPresent
+
+# Secrets for a private registry, in the namespace this runs in: [{ name: regcred }]
+imagePullSecrets: []
+
+# The clusters, in the same format as hub-clusters.json (see hub-clusters.example.json).
+# Reaching each cluster's Pod Observer:
+#   - same cluster as the hub:  "url": "http://pod-observer.pod-observer.svc"
+#       and add this release's namespace to that Pod Observer's
+#       networkPolicy.allowFromNamespaces.
+#   - another cluster:          "kubeconfig": "/kubeconfigs/<key>"
+#       a key of kubeconfigs.existingSecret below; the hub runs kubectl port-forward.
+clusters: []
+#  - name: prod
+#    url: http://pod-observer.pod-observer.svc
+#    endpoints: ["https://example.com", "https://api.example.com/health"]
+#    cloud: { provider: aws, region: us-east-1, ec2_tags: { Environment: prod, Project: myapp },
+#           rds: [myapp-postgres-prod], s3: [myapp-uploads-prod] }
+#  - name: dev
+#    kubeconfig: /kubeconfigs/dev
+#    endpoints: ["https://dev.example.com"]
+
+kubeconfigs:
+  # A Secret with one kubeconfig per key, mounted read-only at /kubeconfigs/<key>.
+  # Create it outside Helm, e.g.:
+  #   kubectl -n pod-observer-hub create secret generic hub-kubeconfigs \
+  #     --from-file=dev=$HOME/.kube/config-dev
+  # Kubeconfigs that log in with an exec plugin (aws eks get-token, gcloud) won't
+  # work: the image has only kubectl. Use a token or client certificate instead
+  # (the user only needs port-forward to the pod-observer Service).
+  existingSecret: ""
+
+cloudCredentials:
+  # Read-only credentials for the clusters' "cloud" checks. Leave both empty to use the
+  # pod's own identity: the node's role / service account / managed identity, or workload
+  # identity via serviceAccount.annotations (+ podLabels on AKS).
+  # A Secret whose keys become env vars the provider reads:
+  #   aws:   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+  #   azure: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (a service principal)
+  existingSecret: ""
+  # gcp with a service-account key file: a Secret with the key under key.json
+  #   kubectl -n pod-observer-hub create secret generic hub-gcp-key --from-file=key.json=sa.json
+  gcpKeySecret: ""
+
+serviceAccount:
+  # Workload identity:
+  #   EKS: eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/pod-observer-hub
+  #   GKE: iam.gke.io/gcp-service-account: pod-observer-hub@myapp-prod.iam.gserviceaccount.com
+  #   AKS: azure.workload.identity/client-id: <client id>   (and podLabels below)
+  annotations: {}
+
+podLabels: {}              # AKS workload identity: azure.workload.identity/use: "true"
+
+notifications:
+  # Slack incoming webhook (or any endpoint taking JSON) for uptime, TLS, add-on,
+  # cloud and backup changes. Kept in a Secret the chart creates.
+  webhookUrl: ""
+  # Or a Secret you manage. Takes precedence; restart the hub after you rotate it.
+  existingSecret: ""
+  existingSecretKey: "webhook-url"
+
+checks:
+  intervalSeconds: 60      # uptime / TLS / add-ons
+  cloudIntervalSeconds: 300
+  slowMs: 3000
+  certWarnDays: 14
+
+# Extra hostnames the dashboard may be opened on (localhost always works). Only
+# needed once something other than port-forward fronts it.
+allowedHosts: []
+
+networkPolicy:
+  # Nothing in the cluster may reach the hub; port-forward and the kubelet's probe
+  # don't go through NetworkPolicy and still work. Needs a CNI that enforces it
+  # (k3s, Calico, Cilium, most managed clusters).
+  enabled: true
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 384Mi }
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,14 @@
+Pod Observer hub is installed ({{ len .Values.clusters }} cluster(s)).
+
+It has no login yet, so it is reachable only through port-forward:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/pod-observer-hub 8070:80
+
+then open http://localhost:8070/
+{{- range .Values.clusters }}
+{{- if and .url (contains ".svc" .url) }}
+
+Cluster "{{ .name }}" is reached in this cluster at {{ .url }}: add "{{ $.Release.Namespace }}" to that
+Pod Observer's networkPolicy.allowFromNamespaces, or its NetworkPolicy blocks the hub.
+{{- end }}
+{{- end }}

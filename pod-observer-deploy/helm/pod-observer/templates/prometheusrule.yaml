@@ -1,0 +1,43 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pod-observer
+  namespace: {{ .Values.namespace.name }}
+  labels:
+    {{- include "pod-observer.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: pod-observer
+      rules:
+        # Covers "running but blind" and "not running at all" (no scrape = absent).
+        - alert: PodObserverDown
+          expr: (max(pod_observer_watcher_up) or vector(0)) == 0
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: Pod Observer is not watching the cluster
+            description: New pod failures are not being detected, diagnosed or auto-fixed. Check the pod-observer pod and its logs.
+        - alert: PodObserverFixesFailing
+          expr: sum(increase(pod_observer_fixes_total{result="failed"}[30m])) > 2
+          labels: { severity: warning }
+          annotations:
+            summary: Pod Observer fixes are failing
+            description: More than 2 fixes failed in 30 minutes. See the dashboard's Activity tab.
+        - alert: PodObserverBudgetExhausted
+          expr: sum(increase(pod_observer_budget_exhausted_total[1h])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: Pod Observer hit its auto-fix budget
+            description: Something keeps breaking faster than L1 is allowed to fix it; it is escalating instead. Check Incidents.
+        - alert: PodObserverStateNotSaved
+          expr: min(pod_observer_state_saved) == 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Pod Observer can't save its state
+            description: Fix budgets and incident history will reset on the next restart. See the dashboard banner for the error.
+{{- end }}

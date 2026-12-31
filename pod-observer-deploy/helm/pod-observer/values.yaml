@@ -1,0 +1,263 @@
+# values.yaml. Every value here can be overridden per cluster with
+# `--set key=value` or a separate `-f my-values.yaml` at install time.
+# Nothing in the templates hardcodes a specific cluster, cloud, or registry.
+
+image:
+  repository: YOUR_REGISTRY/k8s-pod-observer   # build & push first, see README
+  tag: "1.0.0"
+  digest: ""            # sha256:... pins the exact image; the tag is then ignored
+  pullPolicy: IfNotPresent
+
+# Secrets for a private registry, in the namespace this runs in: [{ name: regcred }]
+imagePullSecrets: []
+
+namespace:
+  # Namespace the tool itself runs in. Does NOT limit which namespaces it can
+  # observe/remediate. Use scope.includeNamespaces below for that.
+  name: pod-observer
+  # Create it if it isn't there. One that exists already (`helm install --create-namespace`,
+  # Terraform, ...) is used as it is, without the Pod Security labels this chart would add.
+  create: true
+
+rbac:
+  # Always cluster-wide (ClusterRole): the watcher watches pods in every namespace
+  # and reads nodes, which a namespaced Role can't grant. Limit what it FIXES
+  # with scope.includeNamespaces / excludeNamespaces.
+  # Let Pod Observer check whether Secrets exist (e.g. a missing imagePullSecret,
+  # or a Secret a crashing pod references). It gets `get` on Secrets, which can
+  # read their contents. Many security teams forbid that, so it's off by
+  # default and those checks report "can't check" instead.
+  readSecrets: false
+  # Let L1 make External Secrets fetch a missing or expired Secret again
+  # (watcher.remediationMode: enforce only). It gets `patch` on ExternalSecrets:
+  # Kubernetes can't limit that to the sync annotation, so whoever controls Pod
+  # Observer could also change WHICH secret one fetches. Set false to not grant it.
+  syncExternalSecrets: true
+  # Let L1 make cert-manager retry a certificate that keeps failing, at most once a day
+  # (enforce only). Grants `patch` on certificates/status, not on the certificates.
+  renewCertificates: true
+
+anthropic:
+  # Preferred: reference a Secret that already exists (created outside Helm,
+  # e.g. via External Secrets Operator, Sealed Secrets, or `kubectl create secret`).
+  existingSecret: ""
+  existingSecretKey: "anthropic-api-key"
+  # Fallback: let the chart create the Secret directly from this value.
+  # Fine for a quick install; for anything long-lived prefer existingSecret.
+  apiKey: ""
+  # Set true to install with no key at all. The dashboard's "Investigate a
+  # Pod" panel lets you type an Anthropic API key in the browser instead,
+  # sent per-request rather than stored in the cluster.
+  allowMissingKey: false
+  # Everything sent to Claude is redacted first (tokens, passwords, keys,
+  # credentials in URLs, JWTs, emails, card numbers). Set false to also withhold
+  # pod logs entirely. Claude then works from status, events and exit codes.
+  sendLogs: true
+  # Model for "Ask Claude" and L1's escalation notes.
+  model: claude-sonnet-5
+  # Hard cap on Claude calls per hour (0 = none). Past it, L1 escalates with
+  # built-in next steps and "Ask Claude" says to try later. A big outage can't
+  # turn into a big bill. One "Ask Claude" is up to ~10 calls; an L1 escalation 1.
+  maxCallsPerHour: 300
+
+proxy:
+  # Clusters that reach the internet only through a proxy: set it here for the
+  # Claude API and the notification webhook. The API server address is always
+  # added to noProxy.
+  httpsProxy: ""               # e.g. http://proxy.corp.example:3128
+  noProxy:
+    - kubernetes.default.svc
+    - .svc
+    - .cluster.local
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 127.0.0.1
+    - localhost
+
+watcher:
+  # Persistent Kubernetes watch stream (not polling) that diagnoses pods the
+  # moment their status turns unhealthy.
+  enabled: true
+  # Minimum seconds between re-diagnosing the same pod for the same failure
+  # signature, so a flapping pod doesn't spam Claude API calls.
+  cooldownSeconds: 60
+  # How many recent watcher-triggered diagnoses to keep in memory (GET /watch/history).
+  historySize: 200
+  # When true, the watcher resolves each unhealthy pod's owning Deployment and
+  # passes it to the L1 runbook, so OOMKilled/CrashLoop/ImagePull failures are
+  # actually remediated (restart_pod, patch_memory_limit, force_image_repull)
+  # instead of only diagnosed. Remediation is still gated per-incident by the
+  # L1 runbook's RCA confidence threshold and the hard no-delete/drop/destroy
+  # boundary enforced at the skill layer.
+  enableRemediation: true
+  # shadow: L1 diagnoses everything and records the fix it WOULD apply (validated
+  # with a kubectl dry-run) as "proposed", but changes nothing. Run a new cluster
+  # in shadow for a while, review the proposals, then switch to enforce.
+  # enforce: L1 applies fixes, within the autoRemediation budgets below.
+  remediationMode: shadow
+  # Incidents handled in parallel (each workload is still handled one at a time).
+  maxConcurrent: 4
+
+scope:
+  # Which pods L1 may auto-FIX. Out-of-scope pods are still diagnosed and
+  # reported. Pod Observer's own namespace is always excluded. Any pod,
+  # workload or namespace labelled or annotated
+  #   pod-observer.io/auto-remediate: "false"
+  # is also diagnose-only.
+  includeNamespaces: []          # empty = every namespace
+  excludeNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+
+autoRemediation:
+  # Once a workload has had this many AUTOMATIC fixes in an hour, or the
+  # cluster this many in 10 minutes. L1 stops acting and escalates instead.
+  # Stops restart loops and runaway memory patches. Manual dashboard fixes
+  # don't count against these.
+  budgetPerWorkloadPerHour: 3
+  budgetClusterPer10Min: 10
+  # A failing Deployment whose newest revision is younger than this is treated
+  # as a bad deploy and rolled back automatically (if the previous revision is
+  # a known-good target).
+  rollbackWindowMinutes: 30
+  # Cordon nodes without asking (enforce only). Two cases. A node that has been NotReady
+  # for 5 minutes, if it's the only one; L1 uncordons it once it's back. And a Ready node on which pods of 3+ workloads keep failing while they run on
+  # other nodes, and move those pods (enforce only). One node at a time, never the
+  # last one with room. No approval is asked; a human uncordons it. Grants `patch` on nodes.
+  cordonBadNodes: true
+  # Fixes that cost money, cause downtime or can repeat work are opt-in per
+  # workload, with annotations (docs/auto-remediation.md -> Opt-in fixes). These two also need extra
+  # permissions, granted only here (remediationMode: enforce only):
+  # Expand a volume that is 85% full, or that crashed its app, up to the workload's
+  # pod-observer.io/max-volume-size. Grants `patch` on PersistentVolumeClaims and `get`
+  # on nodes/metrics (numbers only) to read disk usage from each node's kubelet, port 10250.
+  growVolumes: false
+  # Rerun a failed Job once, if it or its CronJob allows rerun-job. Grants `create`
+  # on Jobs in these namespaces only: that means running any container there.
+  rerunJobNamespaces: []
+
+notifications:
+  # Slack incoming webhook, or any HTTPS endpoint that accepts JSON. Sent when L1
+  # fixes something, escalates, proposes a fix (shadow mode), or an incident
+  # recovers. Unchanged incidents repeat at most every repeatMinutes.
+  # Stored in a Secret; leave empty to disable.
+  webhookUrl: ""
+  # Or keep the URL in a Secret you manage (it's a credential: anyone who has it can post).
+  # Takes precedence over webhookUrl. The chart can't see that Secret change: restart
+  # Pod Observer after you rotate it.
+  existingSecret: ""
+  existingSecretKey: "webhook-url"
+  # Public URL of this dashboard, for "Open" links in notifications
+  # (e.g. https://pod-observer.example.com).
+  dashboardUrl: ""
+  repeatMinutes: 60
+
+dashboard:
+  # When true, the dashboard's Fix buttons (restart pod, rollout restart,
+  # rollback, patch memory limit, scale, force-delete stuck pod) can write to
+  # the cluster. Every action dry-runs first and asks for confirmation.
+  # Set false for a read-only dashboard. With this false AND the watcher in
+  # shadow mode, the ServiceAccount gets no write access to workloads at all.
+  # Fixes only act in the namespaces L1 may fix (scope.* below).
+  enableActions: true
+  # Host names the dashboard answers to (an Ingress host, say). localhost, the
+  # in-cluster Service names and notifications.dashboardUrl's host are always
+  # allowed; anything else gets 403 (stops DNS-rebinding and cross-site requests).
+  allowedHosts: []
+
+# One-off maintenance commands (migrations, admin resets…) the dashboard's Ops tab
+# can run as Kubernetes Jobs instead of `kubectl exec`. Only these templates can
+# run: the dashboard picks one and fills its declared params. It can never supply
+# a command or an image. Each run copies the `from` workload's pod template (image,
+# env, Secrets, volumes, service account), keeps `container` (a container or init
+# container of it), and runs `command` / `args` there. Params arrive as env vars;
+# use them in args as $(NAME). Kubernetes substitutes them, no shell involved:
+# and each value must fully match `pattern`. Never put secrets in params: they are
+# recorded with the run. Needs dashboard.enableActions. Pod Observer gets create
+# rights on Jobs only in the namespaces listed here.
+opsJobs: []
+#  - name: run-migrations
+#    description: Create missing tables and columns (idempotent)
+#    namespace: myapp-prod
+#    from: { kind: Deployment, name: myapp-api }
+#    container: api
+#    command: ["python", "scripts/run_migrations.py"]
+#    timeoutSeconds: 900
+#  - name: reset-admin-2fa
+#    description: Clear an admin's two-factor so they set it up again at next sign-in
+#    namespace: myapp-admin-prod
+#    from: { kind: Deployment, name: myapp-admin-api }
+#    container: api
+#    command: ["python", "-m", "scripts.create_admin_user"]
+#    args: ["--reset-2fa", "--email", "$(EMAIL)"]
+#    params:
+#      - { name: EMAIL, description: "the admin's email", pattern: "[^@\\s]+@[^@\\s]+\\.[a-z]+" }
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    # Each diagnosis runs many short kubectl processes, several incidents at a
+    # time; 500m was measurably throttled in the end-to-end tests.
+    cpu: "1"
+    # ~100 MB for Python plus ~40-60 MB per kubectl process, kubectlMaxConcurrent at once.
+    memory: 512Mi
+
+# kubectl processes allowed at once (each ~40-60 MB). Raise it together with the
+# memory limit on very large clusters with many dashboard users.
+kubectlMaxConcurrent: 6
+
+# Seconds Kubernetes waits on shutdown (upgrade, eviction). Pod Observer uses all
+# but 20 of them to finish incidents in progress. A rollback waits up to 120 s.
+shutdownGraceSeconds: 150
+
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 30
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 15
+    failureThreshold: 2
+
+networkPolicy:
+  # Only these namespaces may reach the dashboard / API (there is no built-in
+  # auth). Add your ingress controller's namespace to put it behind an Ingress,
+  # and Prometheus' namespace to let it scrape /metrics. kubectl port-forward
+  # always works. Empty = nothing in the cluster can reach it.
+  enabled: true
+  allowFromNamespaces: []
+
+metrics:
+  # GET /metrics is always served. These need the Prometheus Operator CRDs.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}          # e.g. release: kube-prometheus-stack
+  prometheusRule:
+    enabled: false      # alerts: watcher down, fixes failing, budget spent, state not saved
+    labels: {}
+
+priorityClass:
+  # Create a PriorityClass so Pod Observer isn't evicted before ordinary workloads
+  # when a node is under pressure, or set create=false and name an existing one.
+  create: true
+  value: 1000000
+  name: ""
+
+# How long to wait on a NotReady / unreachable node before moving elsewhere
+# (Kubernetes' default is 300).
+failoverSeconds: 30
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
