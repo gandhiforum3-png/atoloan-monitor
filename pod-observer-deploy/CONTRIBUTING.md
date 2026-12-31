@@ -19,13 +19,13 @@ PATH="$PWD/e2e/ui/bin:$PATH" ./run-tests.sh          # unit checks; the chart ch
 |---|---|
 | Python or a chart | `./run-tests.sh` |
 | The dashboard | `cd e2e/ui && npm ci && npx playwright install chromium && ./run.sh` |
-| How a fix is chosen or applied | `e2e/run.sh`, on a throwaway kind cluster ([README](README.md#tests)) |
+| How a fix is chosen or applied | `e2e/run.sh`, on a throwaway kind cluster ([scenarios](docs/development.md#tests)) |
 
 The browser suites wait fixed times, so run them on a machine that isn't busy.
 
 ## How the code is laid out
 
-[What's inside `scripts/`](README.md#whats-inside-scripts) says what each module does. A
+[What's inside `scripts/`](docs/development.md#whats-inside-scripts) says what each module does. A
 new `scripts/test_*.py` file is picked up on its own.
 
 ## Changing what gets fixed

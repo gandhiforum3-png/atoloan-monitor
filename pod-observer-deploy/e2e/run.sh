@@ -56,7 +56,7 @@ if [ -n "$UPGRADE_FROM" ]; then
   git archive "$UPGRADE_FROM" helm/pod-observer | tar -x -C "$OLD"
   helm install pod-observer "$OLD/helm/pod-observer" --wait --timeout 4m "${SETS[@]}"
   # Charts before the Recreate strategy need the documented one-time client-side
-  # upgrade (README -> Upgrading); later upgrades are tested with server-side apply.
+  # upgrade (docs/upgrading.md); later upgrades are tested with server-side apply.
   grep -q Recreate "$OLD/helm/pod-observer/templates/deployment.yaml" || SETS+=(--server-side=false)
 fi
 

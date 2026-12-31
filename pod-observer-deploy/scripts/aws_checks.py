@@ -28,7 +28,7 @@ Config (one cluster's "cloud" block in hub-clusters.json):
    "backup_max_age_hours": 36,                                        # optional: newest snapshot older than this warns
    "disk_snapshots": false}                                           # optional: don't expect EBS snapshots (e.g. AWS Backup)
 
-Every call is a Describe / Get: see docs in README for the IAM policy. Each item gets
+Every call is a Describe / Get: see docs/hub.md for the IAM policy. Each item gets
 health ok / warn / bad and plain-language problems, like the cluster add-ons.
 """
 

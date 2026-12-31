@@ -128,7 +128,7 @@ autoRemediation:
   # last one with room. No approval is asked; a human uncordons it. Grants `patch` on nodes.
   cordonBadNodes: true
   # Fixes that cost money, cause downtime or can repeat work are opt-in per
-  # workload, with annotations (README -> Opt-in fixes). These two also need extra
+  # workload, with annotations (docs/auto-remediation.md -> Opt-in fixes). These two also need extra
   # permissions, granted only here (remediationMode: enforce only):
   # Expand a volume that is 85% full, or that crashed its app, up to the workload's
   # pod-observer.io/max-volume-size. Grants `patch` on PersistentVolumeClaims and `get`
